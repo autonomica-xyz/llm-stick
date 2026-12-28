@@ -1,0 +1,41 @@
+#!/bin/sh
+# The screen (tty1): what the stick is doing and where to reach it. Redrawn every 2 s.
+. /lib/llm/common.sh
+
+dmesg -n 1                      # kernel messages stay in dmesg, off this screen
+printf '\033[2J\033[?25l'
+K=$(printf '\033[K')            # clear to end of line
+
+while :; do
+    port=$(cat $STATE/port 2>/dev/null || echo 8080)
+    {
+        printf '\033[H'
+        echo " llm-stick$K"
+        echo "$K"
+        echo " Model     $(cat $STATE/model 2>/dev/null || echo 'not found yet')$K"
+        echo " State     $(cat $STATE/serve 2>/dev/null || echo starting)$K"
+        n=0
+        for f in /run/net/*.ip; do
+            [ -e "$f" ] || continue
+            i=${f##*/}
+            echo " Address   http://$(cat "$f"):$port/   (${i%.ip})$K"
+            n=1
+        done
+        [ $n = 0 ] && echo " Address   none yet: waiting for DHCP on a wired Ethernet port$K"
+        if [ -e $STATE/key ]; then
+            echo " API       OpenAI-compatible at /v1, chat page at /. Needs the API_KEY from llm.conf$K"
+        else
+            echo " API       OpenAI-compatible at /v1, chat page at /. No key: open to this network$K"
+        fi
+        awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2}
+             END{printf " Memory    %.1f of %.1f GiB available", a/1048576, t/1048576}' /proc/meminfo
+        echo "$K"
+        echo "$K"
+        echo " Events$K"
+        tail -n 12 $LOGS/events 2>/dev/null | cut -c1-118 | while read -r l; do echo "   $l$K"; done
+        echo "$K"
+        echo " Alt+F2: shell. Ctrl+Alt+Del: reboot. Power button, held: off (nothing is written to the stick).$K"
+        printf '\033[J'
+    }
+    sleep 2
+done

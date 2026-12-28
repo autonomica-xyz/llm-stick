@@ -1,0 +1,23 @@
+#!/bin/sh
+# Runs once, before the services in /etc/inittab start.
+. /lib/llm/common.sh
+
+hostname llm-stick
+ip link set lo up
+
+# A real UART on ttyS0 gets the event lines and a shell (/sbin/llm-serial).
+[ "$(cat /sys/class/tty/ttyS0/type 2>/dev/null || echo 0)" != 0 ] && : > $STATE/serial
+
+sb=off
+dmesg | grep -q 'Secure boot enabled' && sb=on
+ev "boot: Linux $(uname -r), $(nproc) CPUs, $(awk '/^MemTotal/{printf "%.1f", $2/1048576}' /proc/meminfo) GiB RAM, Secure Boot $sb"
+
+# Anonymous memory of the server (context cache, work buffers) on 2 MiB pages.
+echo always > /sys/kernel/mm/transparent_hugepage/enabled
+
+# Drivers. The kernel runs /sbin/hotplug for every device that appears from now on;
+# the pass below covers the devices that are already there. /sbin/modprobe by path:
+# a bare "modprobe" is busybox's own, which cannot read zstd-compressed modules.
+echo /sbin/hotplug > /proc/sys/kernel/hotplug
+find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u | tr '\n' '\0' | xargs -0 /sbin/modprobe -abq -- 2>/dev/null
+exit 0

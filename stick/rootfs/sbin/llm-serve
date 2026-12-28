@@ -1,0 +1,139 @@
+#!/bin/sh
+# Finds the model on the stick and runs llama-server on it.
+# busybox init restarts this script when it exits.
+. /lib/llm/common.sh
+
+state() { echo "$*" > $STATE/serve; }
+die() { state "FAILED: $*"; ev "error: $*"; sleep 15; exit 1; }
+
+# wait_label LABEL SECONDS: prints the block device once a filesystem with that label exists.
+wait_label() {
+    n=0
+    while [ $n -lt "$2" ]; do
+        findfs "LABEL=$1" 2>/dev/null && return 0
+        n=$((n + 1))
+        sleep 1
+    done
+    return 1
+}
+
+# ---- the model partition -------------------------------------------------------------
+if ! grep -q ' /models ' /proc/mounts; then
+    state "waiting for the model partition"
+    dev=$(wait_label LLMDATA 90) || die "no partition labelled LLMDATA (the stick was not found)"
+    mount -t ext4 -o ro,noload "$dev" /models || die "cannot mount $dev"
+fi
+
+# ---- settings: llm.conf on the boot partition ----------------------------------------
+CTX= THREADS= PORT=8080 PARALLEL=1 MTP= API_KEY= MODEL= EXTRA_ARGS=
+if dev=$(wait_label LLMBOOT 5) && mount -t vfat -o ro "$dev" /boot 2>/dev/null; then
+    tr -d '\r' < /boot/llm.conf > $STATE/llm.conf 2>/dev/null
+    umount /boot
+    while IFS='=' read -r k v; do
+        v=${v#\"}; v=${v%\"}
+        case "$k" in
+        CTX|THREADS|PORT|PARALLEL|MTP)
+            case "$v" in
+            ''|*[!0-9]*) [ -n "$v" ] && ev "llm.conf: $k=$v is not a number, ignored" ;;
+            *) eval "$k=\$v" ;;
+            esac ;;
+        API_KEY|MODEL|EXTRA_ARGS) eval "$k=\$v" ;;
+        esac
+    done < $STATE/llm.conf
+fi
+echo "$PORT" > $STATE/port
+[ -n "$API_KEY" ] && : > $STATE/key
+
+[ -n "$MODEL" ] && MODEL=/models/$MODEL
+[ -f "$MODEL" ] || MODEL=$(ls /models/*-00001-of-*.gguf 2>/dev/null | head -n 1)
+[ -f "$MODEL" ] || MODEL=$(ls -S /models/*.gguf 2>/dev/null | head -n 1)
+[ -f "$MODEL" ] || die "no .gguf file on the model partition"
+name=${MODEL##*/}; name=${name%.gguf}; name=${name%-00001-of-*}
+echo "$name" > $STATE/model
+
+# ---- memory --------------------------------------------------------------------------
+# The weights are held in RAM whole: that is the first file of a split model. The n-gram
+# table in the second file stays on the stick and is looked up row by row.
+size=$(stat -c %s "$MODEL")
+mem_kb=$(awk '/^MemTotal/{print $2}' /proc/meminfo)
+spare_mb=$(( (mem_kb >> 10) - (size >> 20) ))
+[ $spare_mb -lt 2560 ] &&
+    ev "warning: $name takes $((size >> 20)) MiB and this machine has $((mem_kb >> 10)) MiB: expect it to run out of memory"
+if [ -z "$CTX" ]; then
+    if   [ $spare_mb -ge 6144 ]; then CTX=32768
+    elif [ $spare_mb -ge 3584 ]; then CTX=16384
+    else CTX=8192
+    fi
+fi
+
+# A model with a multi-token-prediction head (tensors named blk.N.nextn.*) drafts the next
+# token with it. One token ahead cost about 18% less CPU time per generated token than none
+# on Qwen4-35B-A3B; two ahead cost as much as none.
+if [ -z "$MTP" ]; then
+    MTP=0
+    head -c 67108864 "$MODEL" | grep -q 'nextn\.' && MTP=1
+fi
+
+# ---- full clock speed ----------------------------------------------------------------
+for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor; do
+    echo performance > "$f"
+done 2>/dev/null
+for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference; do
+    echo performance > "$f"
+done 2>/dev/null
+grep -qw performance /sys/firmware/acpi/platform_profile_choices 2>/dev/null &&
+    echo performance > /sys/firmware/acpi/platform_profile
+
+# ---- the server ----------------------------------------------------------------------
+state "starting the server"
+log=$LOGS/server.log
+killall -q llama-server         # one left over from a previous run of this script
+# --load-mode dio: the weights go from the stick straight into the server's own memory
+# (2 MiB pages) and never through the page cache; RAM does not hold both. Saved prompt
+# states are capped (--cache-ram, --ctx-checkpoints) so that memory use stays level.
+set -- -m "$MODEL" --alias "$name" --host 0.0.0.0 --port "$PORT" --load-mode dio \
+    --ctx-size "$CTX" --parallel "$PARALLEL" --cache-ram 0 --ctx-checkpoints 8
+[ -n "$THREADS" ] && set -- "$@" --threads "$THREADS"
+[ "$MTP" -gt 0 ] && set -- "$@" --spec-type draft-mtp --spec-draft-n-max "$MTP"
+# shellcheck disable=SC2086   # EXTRA_ARGS is a list of words
+LLAMA_API_KEY=$API_KEY /opt/llama/llama-server "$@" $EXTRA_ARGS >> $log 2>&1 &
+srv=$!
+
+# The log lives in RAM: keep the last megabyte of it.
+(
+    while sleep 60; do
+        [ "$(stat -c %s $log)" -gt 8388608 ] && { tail -c 1048576 $log > $log.1; : > $log; }
+    done
+) &
+trim=$!
+
+last=-1
+until wget -q -O /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; do
+    if ! kill -0 $srv 2>/dev/null; then
+        kill $trim
+        ev "server: $(tail -n 1 $log)"
+        die "llama-server stopped while loading (log: $log)"
+    fi
+    rd=$(awk '/^read_bytes/{print $2}' /proc/$srv/io 2>/dev/null)
+    pct=$(( ${rd:-0} * 100 / size ))
+    if [ $pct -ge 100 ]; then
+        state "model loaded, starting the server"
+    else
+        state "loading the model from the stick: $pct% of $((size >> 20)) MiB"
+        if [ $((pct / 10)) -ne $last ]; then
+            last=$((pct / 10))
+            ev "model: $pct% of $((size >> 20)) MiB loaded"
+        fi
+    fi
+    sleep 1
+done
+state "ready, context $CTX tokens"
+ev "ready: $name on port $PORT, context $CTX tokens"
+
+wait $srv
+code=$?
+kill $trim
+state "restarting the server"
+ev "error: llama-server ended with status $code, restarting"
+sleep 3
+exit 1

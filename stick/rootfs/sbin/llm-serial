@@ -1,0 +1,4 @@
+#!/bin/sh
+# A root shell on the first serial port, when the machine has one (/etc/rc decides).
+[ -e /run/state/serial ] || exec sleep 2147483647
+exec /bin/sh

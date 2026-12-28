@@ -1,0 +1,47 @@
+#!/bin/sh
+# Keeps a DHCP client on every wired Ethernet interface, including ones plugged in later
+# (USB adapters, docks). Wi-Fi is not supported.
+. /lib/llm/common.sh
+
+while :; do
+    for d in /sys/class/net/*; do
+        i=${d##*/}
+        [ "$(cat "$d/type" 2>/dev/null)" = 1 ] || continue           # Ethernet framing: skips lo and tunnels
+        [ -e "$d/wireless" ] || [ -e "$d/phy80211" ] && continue
+
+        # An empty pid must never reach kill: "kill 0" signals this script's own process group.
+        pid=$(cat /run/net/$i.pid 2>/dev/null)
+        if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+            drv=$(readlink "$d/device/driver" 2>/dev/null)
+            ev "net: $i found (${drv##*/}), asking for an address by DHCP"
+            ip link set "$i" up
+            udhcpc -f -i "$i" -p /run/net/$i.pid -s /etc/udhcpc.script \
+                -x "hostname:$(hostname)" -t 4 -T 2 -A 3 > /dev/null 2>&1 &
+        fi
+
+        # A cable that is plugged in again: ask now instead of when the old lease is due.
+        now=$(cat "$d/carrier" 2>/dev/null || echo 0)
+        was=$(cat /run/net/$i.carrier 2>/dev/null)
+        if [ "$now" != "$was" ]; then
+            echo "$now" > /run/net/$i.carrier
+            if [ "$now" = 1 ]; then
+                [ "$was" = 0 ] && [ -n "$pid" ] && kill -USR1 "$pid" 2>/dev/null
+                ev "net: $i link up"
+            elif [ -n "$was" ]; then
+                ev "net: $i link down"
+            fi
+        fi
+    done
+
+    # Interfaces that went away (adapter unplugged).
+    for p in /run/net/*.pid; do
+        [ -e "$p" ] || continue
+        i=${p##*/}; i=${i%.pid}
+        [ -e "/sys/class/net/$i" ] && continue
+        pid=$(cat "$p")
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null
+        rm -f /run/net/$i.pid /run/net/$i.ip /run/net/$i.carrier
+        ev "net: $i removed"
+    done
+    sleep 2
+done

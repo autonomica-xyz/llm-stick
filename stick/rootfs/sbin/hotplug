@@ -1,0 +1,4 @@
+#!/bin/sh
+# Kernel uevent helper (/proc/sys/kernel/hotplug): load the driver of a device that appeared.
+[ "$ACTION" = add ] && [ -n "$MODALIAS" ] && exec /sbin/modprobe -bq -- "$MODALIAS"
+exit 0
