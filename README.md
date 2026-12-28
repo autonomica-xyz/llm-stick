@@ -106,10 +106,10 @@ reboots. To switch off, hold the power button: nothing is ever written to the st
 
 ## Which build for which machine
 
-| Machine RAM | Weights held in RAM | Image | Context |
+| Machine RAM | Weights held in RAM | Image | Context it gets |
 |---|---|---|---|
-| 32 GB | UD-Q4_K_XL, 24.7 GB | 37 GB | 32,768 tokens |
-| 16 GB | UD-IQ2_XXS, 11.9 GB | 24 GB | 16,384 tokens |
+| 32 GB | UD-Q4_K_XL, 24.7 GB | 37 GB | about 190,000 tokens |
+| 16 GB | UD-IQ2_XXS, 11.9 GB | 24 GB | about 84,000 tokens |
 
 ```sh
 # 32 GB
@@ -125,9 +125,6 @@ Both are quantizations of the same model from
 files: the weights, which are held in RAM, and an 11.5 GB n-gram table, which stays on the stick
 and is read row by row. **The stick has to stay plugged in while the server runs.**
 
-The 16 GB build also ran in a guest with 14 GB, for laptops whose graphics reserve part of the
-RAM. The stick then picks a context of 8,192 tokens.
-
 The 2-bit build gives up some quality. [Unsloth's measurements](https://unsloth.ai/docs/models/qwen4)
 put its agreement with the unquantized model's top token at 84.0%, against 93.2% for UD-Q4_K_XL.
 They also advise `min_p=0.01` and `presence_penalty=1.5` for their smallest quants, which
@@ -136,6 +133,31 @@ sometimes loop; that is what the `EXTRA_ARGS` above presets.
 The 2-bit build is smaller, not faster. With the settings each build uses, a generated token cost
 0.55 to 0.65 s of CPU time with UD-IQ2_XXS and 0.47 to 0.58 s with UD-Q4_K_XL (one thread of a
 Xeon W-10885M).
+
+## Context
+
+The stick gives the server as much context as the machine's memory allows. Before it loads the
+weights it has llama.cpp work out, in a dry run, what a token of context costs for this model
+(25 KiB for Qwen4), and sizes the context so that about 2 GiB of RAM stay free. It never goes
+below 8,192 tokens or above what the model was trained with. `CTX` in `llm.conf` overrides it.
+
+Measured in QEMU guests after a series of requests:
+
+| Guest RAM | Model | Context picked | Server memory | RAM left |
+|---|---|---|---|---|
+| 32 GB | Qwen4 UD-Q4_K_XL | 190,464 | 29.0 GiB | 1.7 GiB |
+| 16 GB | Qwen4 UD-IQ2_XXS | 84,992 | 13.4 GiB | 1.7 GiB |
+| 14 GB | Qwen4 UD-IQ2_XXS | 8,192 | 11.3 GiB | 1.8 GiB |
+| 24 GB | gemma-4-26B-A4B UD-Q4_K_XL | 224,256 | 21.0 GiB | 1.9 GiB |
+
+The 14 GB row stands for a laptop whose graphics reserve 2 GB of its 16: the 2-bit weights then
+leave room for the minimum only. Set `CTX` to trade some of the free RAM for context, or build a
+smaller quantization.
+
+A CPU reads a long prompt slowly, so a full context is something a conversation grows into. In
+the 16 GB guest a 21,882-token prompt took 20 minutes to read (18 tokens/s, on a busy host), and
+the model then answered a question about its first sentence. The follow-up in the same
+conversation took 3 seconds: the server keeps what it has read and only processes what is new.
 
 ## Other models
 
@@ -159,10 +181,8 @@ with 24 GB.
 
 What to check for a new model:
 
-1. **It fits.** At boot the stick compares the size of the weights with the machine's RAM. With
-   6 GiB or more to spare it gives the server a context of 32,768 tokens, from 3.5 GiB 16,384,
-   below that 8,192, and under 2.5 GiB it warns that memory will run out. `CTX` in `llm.conf`
-   overrides the choice.
+1. **It fits.** The weights have to leave room for a context ([above](#context)). When even
+   8,192 tokens leave less than about 1 GiB free, the screen warns that memory will run out.
 2. **llama.cpp knows the architecture.** `LLAMA_TAG` in `stick/build.sh` pins the llama.cpp
    version. For a newer model raise it and delete `work/llama-build`.
 3. **Its recommended sampling settings.** Preset them as server defaults with
@@ -184,7 +204,7 @@ once at boot.
 
 | Key | Default | |
 |---|---|---|
-| `CTX` | by spare RAM, see above | context window in tokens |
+| `CTX` | as large as the RAM allows, see [Context](#context) | context window in tokens |
 | `THREADS` | one per physical core | |
 | `PORT` | `8080` | |
 | `PARALLEL` | `1` | requests served at the same time; they share the CPU and the context |
@@ -203,7 +223,8 @@ UEFI firmware
      └─ Ubuntu kernel + initramfs        the whole system: 111 MiB in RAM
          ├─ /etc/rc           loads drivers for the hardware it finds
          ├─ sbin/llm-net      DHCP on every wired Ethernet interface, also ones plugged in later
-         ├─ sbin/llm-serve    finds the model, runs llama-server, restarts it if it stops
+         ├─ sbin/llm-serve    finds the model, sizes the context, runs llama-server and
+         │                    restarts it if it stops
          └─ sbin/llm-status   the screen
 ```
 
@@ -232,10 +253,6 @@ stick/rootfs/         the files of the initramfs that are not copied from the bu
 | | |
 |---|---|
 | Generation on a 32 GB laptop, UD-Q4_K_XL | 11.0 tokens/s over 128 tokens (CPU model not recorded) |
-| Server memory, UD-Q4_K_XL, 32 GB guest | 24.4 GiB after loading, 25.1 GiB after a 6,784-token prompt; 5.8 GiB left |
-| Server memory, UD-IQ2_XXS, 16 GB guest | 11.2 GiB after loading, 11.7 GiB after a 3,282-token prompt; 3.6 GiB left |
-| Server memory, UD-IQ2_XXS, 14 GB guest | 11.0 GiB after loading, 11.5 GiB after the same prompt; 1.8 GiB left |
-| Server memory, gemma-4-26B-A4B UD-Q4_K_XL, 24 GB guest | 16.9 GiB after loading, 17.4 GiB after a 3,396-token prompt; 5.5 GiB left |
 | Power-on to ready, UD-Q4_K_XL from a stick that reads 125 MB/s | 220 s |
 | Writing the 37 GB image to that stick (Kingston DataTraveler 70) | 1 hour, at 10 MB/s |
 

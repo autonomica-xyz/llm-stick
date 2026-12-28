@@ -59,28 +59,67 @@ case "$MODEL" in
 *-00001-of-*.gguf) set -- "${MODEL%-00001-of-*}"-[0-9][0-9][0-9][0-9][0-9]-of-"${MODEL##*-of-}" ;;
 *) set -- "$MODEL" ;;
 esac
-size=0
+size=0 lazy=0
 for part; do
-    [ "$part" != "$MODEL" ] && head -c 1048576 "$part" | grep -q per_layer_token_embd && continue
-    size=$((size + $(stat -L -c %s "$part")))
-done
-mem_kb=$(awk '/^MemTotal/{print $2}' /proc/meminfo)
-spare_mb=$(( (mem_kb >> 10) - (size >> 20) ))
-[ $spare_mb -lt 2560 ] &&
-    ev "warning: $name takes $((size >> 20)) MiB and this machine has $((mem_kb >> 10)) MiB: expect it to run out of memory"
-if [ -z "$CTX" ]; then
-    if   [ $spare_mb -ge 6144 ]; then CTX=32768
-    elif [ $spare_mb -ge 3584 ]; then CTX=16384
-    else CTX=8192
+    if [ "$part" != "$MODEL" ] && head -c 1048576 "$part" | grep -q per_layer_token_embd; then
+        lazy=$((lazy + $(stat -L -c %s "$part")))
+    else
+        size=$((size + $(stat -L -c %s "$part")))
     fi
-fi
+done
 
 # A model with a multi-token-prediction head (tensors named blk.N.nextn.*) drafts the next
 # token with it. One token ahead cost about 18% less CPU time per generated token than none
-# on Qwen4-35B-A3B; two ahead cost as much as none.
+# on Qwen4-35B-A3B UD-Q4_K_XL; two ahead cost as much as none.
 if [ -z "$MTP" ]; then
     MTP=0
     head -c 67108864 "$MODEL" | grep -q 'nextn\.' && MTP=1
+fi
+
+# ---- context -------------------------------------------------------------------------
+# As large as the memory allows. llama-fit-params works out what the server would allocate,
+# without loading the weights. Run for two context sizes it gives the memory a token of
+# context costs; run for context 0, which means the size the model was trained with, it
+# gives that size.
+# fit N prints three numbers in MiB: the weights (parts read on demand included), the
+# cache for a context of N tokens, and the work buffers.
+fit() {
+    /opt/llama/llama-fit-params -m "$MODEL" --load-mode dio --parallel "$PARALLEL" -c "$1" -lv 4 2>&1 |
+        awk '/memory_breakdown_print: \| +- / {
+                 for (i = 1; i < NF; i++) if ($i == "=") { m += $(i + 1); c += $(i + 3); w += $(i + 5) }
+             }
+             END { print m + 0, c + 0, w + 0 }'
+}
+if [ -z "$CTX" ]; then
+    CTX=8192
+    avail_mb=$(awk '/^MemAvailable/{print int($2 / 1024)}' /proc/meminfo)
+    # shellcheck disable=SC2046   # three words each
+    {
+        set -- $(fit 4096);  model_mb=$1 ctx_mb=$2 work_mb=$3
+        set -- $(fit 69632); per64k_mb=$(($2 - ctx_mb))
+        set -- $(fit 0);     train_mb=$(($2 - ctx_mb))
+    }
+    if [ "$model_mb" -gt 0 ] && [ $per64k_mb -gt 0 ]; then
+        train=$(( (4096 + train_mb * 65536 / per64k_mb) / 1024 * 1024 ))
+        # The weights that will be in RAM. Without drafting that is what the dry run counted,
+        # less the parts read on demand; with it, everything in the files, and the cache of
+        # the drafting head on top of the model's own.
+        weights_mb=$((model_mb - (lazy >> 20)))
+        if [ "$MTP" -gt 0 ]; then
+            weights_mb=$((size >> 20))
+            per64k_mb=$((per64k_mb * 115 / 100))
+        fi
+        # Left for the context after the weights, the work buffers and 2 GiB that stay free
+        # for saved prompt states, the server's own needs and a margin.
+        left_mb=$((avail_mb - weights_mb - ctx_mb - work_mb - 2048))
+        ctx=$(( (4096 + left_mb * 65536 / per64k_mb) / 1024 * 1024 ))
+        [ $ctx -gt $CTX ] && CTX=$ctx
+        [ $train -ge 1024 ] && [ $CTX -gt $train ] && CTX=$train
+        [ $((left_mb + 1024)) -lt $((per64k_mb * (CTX - 4096) / 65536)) ] &&
+            ev "warning: $name leaves too little of this machine's $avail_mb MiB for a context of $CTX tokens: expect it to run out of memory"
+    else
+        ev "warning: could not work out what a context costs for $name, using $CTX tokens"
+    fi
 fi
 
 # ---- full clock speed ----------------------------------------------------------------

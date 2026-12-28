@@ -99,7 +99,7 @@ fi
 # ---- llama.cpp -----------------------------------------------------------------------
 # One build for every x86-64 CPU: the CPU backend is compiled once per instruction set
 # (SSE4.2 ... AVX2 ... AVX-512, AVX-VNNI) and the best one is picked when the server starts.
-if [[ ! -x $LLAMA/llama-server ]]; then
+if [[ ! -x $LLAMA/llama-server || ! -x $LLAMA/llama-fit-params ]]; then
     info "Building llama.cpp $LLAMA_TAG"
     [[ -d $WORK/llama.cpp ]] ||
         git clone --quiet --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp "$WORK/llama.cpp"
@@ -107,7 +107,7 @@ if [[ ! -x $LLAMA/llama-server ]]; then
         -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
         -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON \
         -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF > "$WORK/llama-cmake.log"
-    cmake --build "$WORK/llama-build" --target llama-server > "$WORK/llama-build.log"
+    cmake --build "$WORK/llama-build" --target llama-server llama-fit-params > "$WORK/llama-build.log"
 fi
 
 # ---- model ---------------------------------------------------------------------------
@@ -160,7 +160,7 @@ install -m 755 "$(readlink -f "$(command -v kmod)")" "$R/sbin/kmod"
 copy_libs "$R/sbin/kmod"
 for a in modprobe insmod rmmod lsmod modinfo; do ln -s kmod "$R/sbin/$a"; done
 
-cp -a "$LLAMA"/llama-server "$LLAMA"/lib{llama,mtmd,ggml}*.so* "$R/opt/llama/"
+cp -a "$LLAMA"/llama-server "$LLAMA"/llama-fit-params "$LLAMA"/lib{llama,mtmd,ggml}*.so* "$R/opt/llama/"
 rm -f "$R"/opt/llama/libllama-{bench,cli}-impl.so
 for f in "$R"/opt/llama/*; do
     [[ -L $f ]] && continue
