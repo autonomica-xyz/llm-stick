@@ -7,9 +7,10 @@ OpenAI-compatible API and a chat page on port 8080, at an address it got by DHCP
 installed and the laptop's disk is not touched. The whole system runs from RAM and the stick is
 only ever mounted read-only.
 
-The default build carries [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) and runs it
-on the CPU with [llama.cpp](https://github.com/ggml-org/llama.cpp). The same scripts build a stick
-for any other GGUF model.
+The default build carries [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) in two sizes,
+loads the one that fits the machine it is plugged into, and runs it on the CPU with
+[llama.cpp](https://github.com/ggml-org/llama.cpp). The same scripts build a stick for any other
+GGUF models.
 
 ![Screen of a machine booted from the stick](docs/status-screen.png)
 
@@ -20,13 +21,13 @@ for any other GGUF model.
 - x86-64 with UEFI firmware. There is no legacy BIOS boot.
 - Wired Ethernet with a DHCP server on the network: a built-in port, or a USB Ethernet adapter.
   Wi-Fi is not supported.
-- Enough RAM for the model: 32 GB for the default build, 16 GB for the small one
-  ([which build for which machine](#which-build-for-which-machine)).
+- 16 GB of RAM or more for the default build
+  ([which model a machine gets](#which-model-a-machine-gets)).
 - A USB 3 port. USB 2 works but the model then takes many minutes to load.
 
 **The stick**
 
-- 64 GB for the default build (the image is 37 GB), 32 GB for the 16 GB build (24 GB).
+- 64 GB for the default build (the image is 49 GB). A build with one model can be smaller.
 
 **The machine that builds the stick**
 
@@ -42,12 +43,12 @@ for any other GGUF model.
   ```
 
 - `sudo`, to read the kernel image in `/boot` and to write the stick.
-- Free disk space for the model twice: once in the Hugging Face cache, once in the image.
+- Free disk space for the models twice: once in the Hugging Face cache, once in the image.
 
 ## Build, test, write
 
 ```sh
-stick/build.sh                               # downloads the model, builds out/llm-stick.img
+stick/build.sh                               # downloads the models, builds out/llm-stick.img
 stick/vm.sh --daemon                         # boots the image in QEMU with 32 GB and 8 cores
 stick/check.py http://127.0.0.1:18080        # once work/vm/serial.log says "ready"
 stick/vm.sh --stop
@@ -104,35 +105,54 @@ On the machine itself, Alt+F2 and then Enter give a root shell; the logs are in 
 serial port, when there is one, gets the event lines and a shell at 115200 baud. Ctrl+Alt+Del
 reboots. To switch off, hold the power button: nothing is ever written to the stick.
 
-## Which build for which machine
+## Which model a machine gets
 
-| Machine RAM | Weights held in RAM | Image | Context it gets |
-|---|---|---|---|
-| 32 GB | UD-Q4_K_XL, 24.7 GB | 37 GB | about 190,000 tokens |
-| 16 GB | UD-IQ2_XXS, 11.9 GB | 24 GB | about 84,000 tokens |
+The default build puts two quantizations of the model on the stick, both from
+[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF):
 
-```sh
-# 32 GB
-stick/build.sh
+| | Weights held in RAM | For machines with |
+|---|---|---|
+| UD-Q4_K_XL (4-bit) | 24.7 GB | 32 GB or more |
+| UD-IQ2_XXS (2-bit) | 11.9 GB | 16 or 24 GB |
 
-# 16 GB
-stick/build.sh --quant UD-IQ2_XXS --out out/llm-stick-16g.img --set MTP=0 \
-    --set 'EXTRA_ARGS=--min-p 0.01 --presence-penalty 1.5'
-```
+At boot the stick loads the largest model that still gets a context of 32,768 tokens in the
+machine's free memory (or of `CTX` tokens, when `llm.conf` sets that), and the smallest one when
+none does. The `Model` line on the screen names the ones it passed over. `MODEL` in `llm.conf`
+names the file to load outright.
 
-Both are quantizations of the same model from
-[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF). Each comes as two
-files: the weights, which are held in RAM, and an 11.5 GB n-gram table, which stays on the stick
-and is read row by row. **The stick has to stay plugged in while the server runs.**
+Measured with the default image in QEMU guests, after loading and 13 short requests:
 
-The 2-bit build gives up some quality. [Unsloth's measurements](https://unsloth.ai/docs/models/qwen4)
+| Guest RAM | Model loaded | Context | Server memory | RAM left |
+|---|---|---|---|---|
+| 32 GB | UD-Q4_K_XL | 190,464 | 28.6 GiB | 2.2 GiB |
+| 24 GB | UD-IQ2_XXS | 411,648 | 20.8 GiB | 2.1 GiB |
+| 16 GB | UD-IQ2_XXS | 84,992 | 13.0 GiB | 2.1 GiB |
+| 14 GB | UD-IQ2_XXS | 8,192 | 11.2 GiB | 2.0 GiB |
+
+The 14 GB row stands for a laptop whose graphics reserve 2 GB of its 16: the 2-bit weights then
+leave room for the minimum context only.
+
+Each quantization comes as two files: the weights, which are held in RAM, and an 11.5 GB n-gram
+table, which stays on the stick and is read row by row. The table is the same file for both, and
+the image holds it once. **The stick has to stay plugged in while the server runs.**
+
+The 2-bit model gives up some quality. [Unsloth's measurements](https://unsloth.ai/docs/models/qwen4)
 put its agreement with the unquantized model's top token at 84.0%, against 93.2% for UD-Q4_K_XL.
 They also advise `min_p=0.01` and `presence_penalty=1.5` for their smallest quants, which
-sometimes loop; that is what the `EXTRA_ARGS` above presets.
+sometimes loop; `llm.conf` sets those for it.
 
-The 2-bit build is smaller, not faster. With the settings each build uses, a generated token cost
+The 2-bit model is smaller, not faster. With the settings each one gets, a generated token cost
 0.55 to 0.65 s of CPU time with UD-IQ2_XXS and 0.47 to 0.58 s with UD-Q4_K_XL (one thread of a
 Xeon W-10885M).
+
+A stick with one of them only:
+
+```sh
+stick/build.sh --quant UD-Q4_K_XL --out out/llm-stick-32g.img     # 37 GB image
+stick/build.sh --quant UD-IQ2_XXS --out out/llm-stick-16g.img     # 24 GB image
+```
+
+More `--quant` options put more sizes on one stick, for the machines in between.
 
 ## Context
 
@@ -140,19 +160,8 @@ The stick gives the server as much context as the machine's memory allows. Befor
 weights it has llama.cpp work out, in a dry run, what a token of context costs for this model
 (25 KiB for Qwen4), and sizes the context so that about 2 GiB of RAM stay free. It never goes
 below 8,192 tokens or above what the model was trained with. `CTX` in `llm.conf` overrides it.
-
-Measured in QEMU guests after a series of requests:
-
-| Guest RAM | Model | Context picked | Server memory | RAM left |
-|---|---|---|---|---|
-| 32 GB | Qwen4 UD-Q4_K_XL | 190,464 | 29.0 GiB | 1.7 GiB |
-| 16 GB | Qwen4 UD-IQ2_XXS | 84,992 | 13.4 GiB | 1.7 GiB |
-| 14 GB | Qwen4 UD-IQ2_XXS | 8,192 | 11.3 GiB | 1.8 GiB |
-| 24 GB | gemma-4-26B-A4B UD-Q4_K_XL | 224,256 | 21.0 GiB | 1.9 GiB |
-
-The 14 GB row stands for a laptop whose graphics reserve 2 GB of its 16: the 2-bit weights then
-leave room for the minimum only. Set `CTX` to trade some of the free RAM for context, or build a
-smaller quantization.
+The table above shows what that gives. The free RAM is there for what the server allocates as it
+works: over the 13 requests its memory grew by 0.1 to 0.2 GiB.
 
 A CPU reads a long prompt slowly, so a full context is something a conversation grows into. In
 the 16 GB guest a 21,882-token prompt took 20 minutes to read (18 tokens/s, on a busy host), and
@@ -162,9 +171,6 @@ conversation took 3 seconds: the server keeps what it has read and only processe
 ## Other models
 
 ```sh
-# another quantization of the default model
-stick/build.sh --quant UD-IQ4_XS --out out/qwen4-iq4xs.img
-
 # files from another Hugging Face repository
 stick/build.sh --repo unsloth/gemma-4-26B-A4B-it-GGUF \
     --include 'gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf' --out out/gemma4.img
@@ -177,7 +183,10 @@ stick/build.sh --out out/my-model.img ~/models/my-model.gguf
 ```
 
 The gemma-4 and the toy image have been booted in a VM. gemma-4 is a 17 GB file and needs a machine
-with 24 GB.
+with 24 GB; in a 24 GB guest it got a context of 224,256 tokens.
+
+Several `--include` options, or several files, put several models on one stick. The stick then
+chooses among them [as above](#which-model-a-machine-gets): the largest that fits the machine.
 
 What to check for a new model:
 
@@ -185,15 +194,15 @@ What to check for a new model:
    8,192 tokens leave less than about 1 GiB free, the screen warns that memory will run out.
 2. **llama.cpp knows the architecture.** `LLAMA_TAG` in `stick/build.sh` pins the llama.cpp
    version. For a newer model raise it and delete `work/llama-build`.
-3. **Its recommended sampling settings.** Preset them as server defaults with
-   `--set 'EXTRA_ARGS=...'`; a request can still override them.
+3. **Its recommended sampling settings.** Make them the server's defaults in a section of
+   `stick/llm.conf` ([Settings](#settings)) before building; a request can still override them.
 4. **It boots with the RAM of the target machine**: `stick/vm.sh --img out/my-model.img --mem 16G`,
    then `stick/check.py`.
 
 When a model has a multi-token-prediction head, as Qwen4 does, the stick uses it to draft one token
 ahead (`MTP` in `llm.conf`). Whether that pays depends on the quantization: on UD-Q4_K_XL it cut the
-CPU time per generated token by about 18%, on UD-IQ2_XXS it added 19%, which is why the 16 GB build
-switches it off.
+CPU time per generated token by about 18%, on UD-IQ2_XXS it added 19%, which is why `llm.conf`
+switches it off for that one.
 
 Not tried: vision projectors, embedding models, anything with a GPU.
 
@@ -210,10 +219,19 @@ once at boot.
 | `PARALLEL` | `1` | requests served at the same time; they share the CPU and the context |
 | `MTP` | `1` when the model has the head | tokens drafted ahead, `0` to switch it off |
 | `API_KEY` | none | when set, clients must send `Authorization: Bearer <key>` |
-| `MODEL` | first part of a split model, else the largest `.gguf` | file on the second partition |
+| `MODEL` | the largest that fits, see [above](#which-model-a-machine-gets) | file on the second partition to load |
 | `EXTRA_ARGS` | none | more `llama-server` arguments; the model partition is at `/models` |
 
-`stick/build.sh --set KEY=VALUE` presets a key on an image.
+A line with a model's name in brackets starts settings for that model only. `*` stands for any
+text, and `[*]` goes back to all models. The default file uses this for the 2-bit quantization:
+
+```
+[Qwen4-35B-A3B-UD-IQ2_XXS]
+EXTRA_ARGS=--min-p 0.01 --presence-penalty 1.5
+MTP=0
+```
+
+`stick/build.sh --set KEY=VALUE` presets a key for all models on an image.
 
 ## How it works
 
@@ -223,7 +241,7 @@ UEFI firmware
      └─ Ubuntu kernel + initramfs        the whole system: 111 MiB in RAM
          ├─ /etc/rc           loads drivers for the hardware it finds
          ├─ sbin/llm-net      DHCP on every wired Ethernet interface, also ones plugged in later
-         ├─ sbin/llm-serve    finds the model, sizes the context, runs llama-server and
+         ├─ sbin/llm-serve    picks the model, sizes the context, runs llama-server and
          │                    restarts it if it stops
          └─ sbin/llm-status   the screen
 ```
@@ -253,13 +271,14 @@ stick/rootfs/         the files of the initramfs that are not copied from the bu
 | | |
 |---|---|
 | Generation on a 32 GB laptop, UD-Q4_K_XL | 11.0 tokens/s over 128 tokens (CPU model not recorded) |
+| Context the stick picked on that laptop | 144,384 tokens |
 | Power-on to ready, UD-Q4_K_XL from a stick that reads 125 MB/s | 220 s |
-| Writing the 37 GB image to that stick (Kingston DataTraveler 70) | 1 hour, at 10 MB/s |
+| Writing a 37 GB image to that stick (Kingston DataTraveler 70) | 1 hour, at 10 MB/s |
 
-Tested so far: QEMU/KVM guests with 14 to 32 GB, and one 32 GB laptop with the default build. The
-16 GB build has not run on a real machine yet. In QEMU these network cards got a DHCP lease:
-e1000e, e1000, igb, virtio-net, vmxnet3, rtl8139 and a USB CDC Ethernet adapter. Secure Boot was
-tested in QEMU with OVMF and Microsoft's keys enrolled.
+Tested so far: QEMU/KVM guests with 14 to 32 GB, and one 32 GB laptop with a stick that held the
+4-bit model only. The 2-bit model and the choice between the two have run only in VMs. In QEMU
+these network cards got a DHCP lease: e1000e, e1000, igb, virtio-net, vmxnet3, rtl8139 and a USB
+CDC Ethernet adapter. Secure Boot was tested in QEMU with OVMF and Microsoft's keys enrolled.
 
 To measure a machine, run `stick/check.py http://<address>:8080` from another one.
 
@@ -283,6 +302,7 @@ To measure a machine, run `stick/check.py http://<address>:8080` from another on
 | `Address   none yet` | Check the cable. Wi-Fi is not supported; try a USB Ethernet adapter |
 | `State   FAILED: ...` or the server keeps restarting | Alt+F2 and Enter, then `cat /run/log/events` and `tail /run/log/server.log` |
 | It runs out of memory | Build a smaller quantization, or set a smaller `CTX` |
+| It loaded a smaller model than expected | `cat /run/log/events` on the Alt+F2 shell says how much memory was free and what it passed over; `MODEL` in `llm.conf` forces one |
 | The stick is not in the boot menu | Enable USB boot in the firmware setup; see Secure Boot above |
 | Loading takes very long | Use a USB 3 port |
 

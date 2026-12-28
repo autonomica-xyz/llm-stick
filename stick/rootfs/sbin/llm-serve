@@ -1,5 +1,5 @@
 #!/bin/sh
-# Finds the model on the stick and runs llama-server on it.
+# Picks the model on the stick that suits this machine and runs llama-server on it.
 # busybox init restarts this script when it exits.
 . /lib/llm/common.sh
 
@@ -25,102 +25,177 @@ if ! grep -q ' /models ' /proc/mounts; then
 fi
 
 # ---- settings: llm.conf on the boot partition ----------------------------------------
-CTX= THREADS= PORT=8080 PARALLEL=1 MTP= API_KEY= MODEL= EXTRA_ARGS=
 if dev=$(wait_label LLMBOOT 5) && mount -t vfat -o ro "$dev" /boot 2>/dev/null; then
     tr -d '\r' < /boot/llm.conf > $STATE/llm.conf 2>/dev/null
     umount /boot
+fi
+
+# conf NAME [warn]: the settings for the model called NAME. A line "[pattern]" in llm.conf
+# starts settings for the models whose name matches the pattern; the lines before the first
+# one are for every model. With an empty NAME only those and "[*]" apply.
+conf() {
+    CTX= THREADS= PORT=8080 PARALLEL=1 MTP= API_KEY= MODEL= EXTRA_ARGS=
+    [ -f $STATE/llm.conf ] || return 0
+    mine=1
     while IFS='=' read -r k v; do
+        case "$k" in
+        "["*"]")
+            k=${k#[}; k=${k%]}
+            mine=0
+            # shellcheck disable=SC2254   # a pattern, on purpose
+            case "$1" in $k) mine=1 ;; esac
+            continue ;;
+        esac
+        [ $mine = 1 ] || continue
         v=${v#\"}; v=${v%\"}
         case "$k" in
         CTX|THREADS|PORT|PARALLEL|MTP)
             case "$v" in
-            ''|*[!0-9]*) [ -n "$v" ] && ev "llm.conf: $k=$v is not a number, ignored" ;;
+            '') ;;
+            *[!0-9]*) [ -n "$2" ] && ev "llm.conf: $k=$v is not a number, ignored" ;;
             *) eval "$k=\$v" ;;
             esac ;;
         API_KEY|MODEL|EXTRA_ARGS) eval "$k=\$v" ;;
         esac
     done < $STATE/llm.conf
-fi
-echo "$PORT" > $STATE/port
-[ -n "$API_KEY" ] && : > $STATE/key
+}
 
-[ -n "$MODEL" ] && MODEL=/models/$MODEL
-[ -f "$MODEL" ] || MODEL=$(ls /models/*-00001-of-*.gguf 2>/dev/null | head -n 1)
-[ -f "$MODEL" ] || MODEL=$(ls -S /models/*.gguf 2>/dev/null | head -n 1)
-[ -f "$MODEL" ] || die "no .gguf file on the model partition"
-name=${MODEL##*/}; name=${name%.gguf}; name=${name%-00001-of-*}
-echo "$name" > $STATE/model
+# weigh FILE: size = the bytes of the model that are held in RAM, lazy = the bytes that stay
+# on the stick. Of a split model every part is held in RAM, except a part that holds a
+# per-layer embedding table (the n-gram table of Qwen4): that one is looked up row by row.
+weigh() {
+    case "$1" in
+    *-00001-of-*.gguf) set -- "$1" "${1%-00001-of-*}"-[0-9][0-9][0-9][0-9][0-9]-of-"${1##*-of-}" ;;
+    *) set -- "$1" "$1" ;;
+    esac
+    first=$1; shift
+    size=0 lazy=0
+    for part; do
+        if [ "$part" != "$first" ] && head -c 1048576 "$part" | grep -q per_layer_token_embd; then
+            lazy=$((lazy + $(stat -L -c %s "$part")))
+        else
+            size=$((size + $(stat -L -c %s "$part")))
+        fi
+    done
+}
 
-# ---- memory --------------------------------------------------------------------------
-# The weights are held in RAM whole. Of a split model that is every part, except a part that
-# holds a per-layer embedding table (the n-gram table of Qwen4): that one stays on the stick
-# and is looked up row by row.
-case "$MODEL" in
-*-00001-of-*.gguf) set -- "${MODEL%-00001-of-*}"-[0-9][0-9][0-9][0-9][0-9]-of-"${MODEL##*-of-}" ;;
-*) set -- "$MODEL" ;;
-esac
-size=0 lazy=0
-for part; do
-    if [ "$part" != "$MODEL" ] && head -c 1048576 "$part" | grep -q per_layer_token_embd; then
-        lazy=$((lazy + $(stat -L -c %s "$part")))
-    else
-        size=$((size + $(stat -L -c %s "$part")))
-    fi
-done
-
-# A model with a multi-token-prediction head (tensors named blk.N.nextn.*) drafts the next
-# token with it. One token ahead cost about 18% less CPU time per generated token than none
-# on Qwen4-35B-A3B UD-Q4_K_XL; two ahead cost as much as none.
-if [ -z "$MTP" ]; then
-    MTP=0
-    head -c 67108864 "$MODEL" | grep -q 'nextn\.' && MTP=1
-fi
-
-# ---- context -------------------------------------------------------------------------
-# As large as the memory allows. llama-fit-params works out what the server would allocate,
-# without loading the weights. Run for two context sizes it gives the memory a token of
-# context costs; run for context 0, which means the size the model was trained with, it
-# gives that size.
-# fit N prints three numbers in MiB: the weights (parts read on demand included), the
-# cache for a context of N tokens, and the work buffers.
+# fit FILE N: what the server would allocate for FILE with a context of N tokens, from
+# llama-fit-params, which works it out without loading the weights. Three numbers in MiB:
+# the weights (parts read on demand included), the cache for the context, the work buffers.
 fit() {
-    /opt/llama/llama-fit-params -m "$MODEL" --load-mode dio --parallel "$PARALLEL" -c "$1" -lv 4 2>&1 |
+    /opt/llama/llama-fit-params -m "$1" --load-mode dio --parallel "$PARALLEL" -c "$2" -lv 4 2>&1 < /dev/null |
         awk '/memory_breakdown_print: \| +- / {
                  for (i = 1; i < NF; i++) if ($i == "=") { m += $(i + 1); c += $(i + 3); w += $(i + 5) }
              }
              END { print m + 0, c + 0, w + 0 }'
 }
-if [ -z "$CTX" ]; then
-    CTX=8192
-    avail_mb=$(awk '/^MemAvailable/{print int($2 / 1024)}' /proc/meminfo)
+
+# plan FILE: what FILE would get in the avail_mb MiB that this machine has free. Sets its name
+# and settings, and room: the context in tokens that the memory allows, which can be below
+# zero, or nothing when that could not be worked out. train is the context the model was
+# trained with.
+plan() {
+    file=$1
+    name=${file##*/}; name=${name%.gguf}; name=${name%-00001-of-*}
+    conf "$name"
+    weigh "$file"
+
+    # A model with a multi-token-prediction head (tensors named blk.N.nextn.*) drafts the
+    # next token with it. One token ahead cost about 18% less CPU time per generated token
+    # than none on Qwen4-35B-A3B UD-Q4_K_XL; two ahead cost as much as none.
+    mtp_auto=0
+    head -c 67108864 "$file" | grep -q 'nextn\.' && mtp_auto=1
+    [ -z "$MTP" ] && MTP=$mtp_auto
+
+    # Two context sizes give the memory a token of context costs. Context 0 means the size
+    # the model was trained with, and so gives that size.
+    room= train=0
     # shellcheck disable=SC2046   # three words each
     {
-        set -- $(fit 4096);  model_mb=$1 ctx_mb=$2 work_mb=$3
-        set -- $(fit 69632); per64k_mb=$(($2 - ctx_mb))
-        set -- $(fit 0);     train_mb=$(($2 - ctx_mb))
+        set -- $(fit "$file" 4096);  model_mb=$1 ctx_mb=$2 work_mb=$3
+        set -- $(fit "$file" 69632); per64k_mb=$(($2 - ctx_mb))
+        set -- $(fit "$file" 0);     train_mb=$(($2 - ctx_mb))
     }
-    if [ "$model_mb" -gt 0 ] && [ $per64k_mb -gt 0 ]; then
-        train=$(( (4096 + train_mb * 65536 / per64k_mb) / 1024 * 1024 ))
-        # The weights that will be in RAM. Without drafting that is what the dry run counted,
-        # less the parts read on demand; with it, everything in the files, and the cache of
-        # the drafting head on top of the model's own.
-        weights_mb=$((model_mb - (lazy >> 20)))
-        if [ "$MTP" -gt 0 ]; then
-            weights_mb=$((size >> 20))
-            per64k_mb=$((per64k_mb * 115 / 100))
-        fi
-        # Left for the context after the weights, the work buffers and 2 GiB that stay free
-        # for saved prompt states, the server's own needs and a margin.
-        left_mb=$((avail_mb - weights_mb - ctx_mb - work_mb - 2048))
-        ctx=$(( (4096 + left_mb * 65536 / per64k_mb) / 1024 * 1024 ))
-        [ $ctx -gt $CTX ] && CTX=$ctx
+    [ "$model_mb" -gt 0 ] && [ $per64k_mb -gt 0 ] || return 0
+    train=$(( (4096 + train_mb * 65536 / per64k_mb) / 1024 * 1024 ))
+    # The weights that will be in RAM. Without drafting that is what the dry run counted,
+    # less the parts read on demand; with it, everything in the files, and the cache of the
+    # drafting head on top of the model's own.
+    weights_mb=$((model_mb - (lazy >> 20)))
+    if [ "$MTP" -gt 0 ]; then
+        weights_mb=$((size >> 20))
+        per64k_mb=$((per64k_mb * 115 / 100))
+    fi
+    # Left for the context after the weights, the work buffers and 2 GiB that stay free for
+    # saved prompt states, the server's own needs and a margin.
+    left_mb=$((avail_mb - weights_mb - ctx_mb - work_mb - 2048))
+    room=$(( (4096 + left_mb * 65536 / per64k_mb) / 1024 * 1024 ))
+}
+
+# fits: whether the planned model gets the context that llm.conf asks for or, when it asks
+# for none, 32768 tokens (or what the model was trained with, when that is less).
+fits() {
+    want=${CTX:-32768}
+    [ -z "$CTX" ] && [ $train -ge 1024 ] && [ $train -lt $want ] && want=$train
+    if [ -n "$room" ]; then
+        [ "$room" -ge "$want" ]
+    else
+        [ $((avail_mb - (size >> 20))) -ge 3072 ]
+    fi
+}
+
+# ---- which model ---------------------------------------------------------------------
+# With several models on the stick: the largest that fits this machine's memory. When none
+# does, the smallest. MODEL in llm.conf names one outright.
+state "choosing the model"
+# Read once, before the dry runs: what those free stays on the kernel's per-CPU lists for
+# some seconds, where MemAvailable does not count it (140 MiB after three of them).
+avail_mb=$(awk '/^MemAvailable/{print int($2 / 1024)}' /proc/meminfo)
+conf ""
+if [ -n "$MODEL" ] && [ -f "/models/$MODEL" ]; then
+    echo "/models/$MODEL" > $STATE/models
+else
+    [ -n "$MODEL" ] && ev "llm.conf: MODEL=$MODEL is not on the stick, choosing among those that are"
+    for f in /models/*.gguf; do
+        case "$f" in
+        */mmproj*) continue ;;
+        *-00001-of-[0-9][0-9][0-9][0-9][0-9].gguf) ;;
+        *-[0-9][0-9][0-9][0-9][0-9]-of-[0-9][0-9][0-9][0-9][0-9].gguf) continue ;;     # a later part
+        esac
+        [ -f "$f" ] || continue
+        weigh "$f"
+        echo "$size $f"
+    done | sort -rn | cut -d' ' -f2- > $STATE/models
+fi
+file= over=
+while read -r f <&3; do
+    if [ -n "$file" ]; then
+        ev "model: $name passed over: with $avail_mb MiB free, no room for a context of $want tokens"
+        over="${over:+$over, }$name"
+    fi
+    plan "$f"
+    fits && break
+done 3< $STATE/models
+[ -n "$file" ] || die "no .gguf file on the model partition"
+conf "$name" warn               # once more, to report what is wrong in llm.conf
+[ -z "$MTP" ] && MTP=$mtp_auto
+echo "$name${over:+   (too little memory for $over)}" > $STATE/model
+echo "$PORT" > $STATE/port
+[ -n "$API_KEY" ] && : > $STATE/key
+
+# ---- context -------------------------------------------------------------------------
+# As large as the memory allows, at least 8192 tokens.
+if [ -z "$CTX" ]; then
+    CTX=8192
+    if [ -n "$room" ]; then
+        [ "$room" -gt $CTX ] && CTX=$room
         [ $train -ge 1024 ] && [ $CTX -gt $train ] && CTX=$train
-        [ $((left_mb + 1024)) -lt $((per64k_mb * (CTX - 4096) / 65536)) ] &&
-            ev "warning: $name leaves too little of this machine's $avail_mb MiB for a context of $CTX tokens: expect it to run out of memory"
     else
         ev "warning: could not work out what a context costs for $name, using $CTX tokens"
     fi
 fi
+[ -n "$room" ] && [ $((left_mb + 1024)) -lt $((per64k_mb * (CTX - 4096) / 65536)) ] &&
+    ev "warning: $name leaves too little of this machine's $avail_mb MiB for a context of $CTX tokens: expect it to run out of memory"
 
 # ---- full clock speed ----------------------------------------------------------------
 for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor; do
@@ -139,7 +214,7 @@ killall -q llama-server         # one left over from a previous run of this scri
 # --load-mode dio: the weights go from the stick straight into the server's own memory
 # (2 MiB pages) and never through the page cache; RAM does not hold both. Saved prompt
 # states are capped (--cache-ram, --ctx-checkpoints) so that memory use stays level.
-set -- -m "$MODEL" --alias "$name" --host 0.0.0.0 --port "$PORT" --load-mode dio \
+set -- -m "$file" --alias "$name" --host 0.0.0.0 --port "$PORT" --load-mode dio \
     --ctx-size "$CTX" --parallel "$PARALLEL" --cache-ram 0 --ctx-checkpoints 8
 [ -n "$THREADS" ] && set -- "$@" --threads "$THREADS"
 [ "$MTP" -gt 0 ] && set -- "$@" --spec-type draft-mtp --spec-draft-n-max "$MTP"

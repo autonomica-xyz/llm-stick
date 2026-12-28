@@ -7,13 +7,15 @@
 #
 #   stick/build.sh [options] [FILE.gguf ...]
 #
-# Without files the model comes from Hugging Face (--repo with --quant or --include). For a
-# split model pass every part.
+# Without files the models come from Hugging Face. Several models can go on one stick: at
+# boot it loads the largest one that fits the machine's memory. For a split model pass every
+# part.
 #
 #   --repo ID       Hugging Face repository          (default unsloth/Qwen4-35B-A3B-GGUF)
-#   --quant NAME    directory of the quant in it     (default UD-Q4_K_XL)
-#   --include GLOB  files to take from the repository instead, for one that has no
-#                   directory per quant, e.g. --include 'gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf'
+#   --quant NAME    directory of a quant in it; may be repeated
+#                   (default: UD-Q4_K_XL for machines with 32 GB and UD-IQ2_XXS for 16 GB)
+#   --include GLOB  files to take from the repository, for one that has no directory per
+#                   quant, e.g. --include 'gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf'; may be repeated
 #   --kernel VER    kernel version to ship           (default: newest installed one)
 #   --out FILE      image to write                   (default out/llm-stick.img)
 #   --set KEY=VALUE llm.conf setting to preset on this image; may be repeated
@@ -22,10 +24,9 @@
 #                   kept. Prints the command that copies that partition onto a written stick.
 #
 # Examples:
-#   stick/build.sh                                   # UD-Q4_K_XL, for machines with 32 GB
-#   stick/build.sh --quant UD-IQ2_XXS --out out/llm-stick-16g.img --set MTP=0 \
-#       --set 'EXTRA_ARGS=--min-p 0.01 --presence-penalty 1.5'      # for machines with 16 GB
-#   stick/build.sh --out out/my-model.img ~/models/my-model.gguf    # any GGUF file
+#   stick/build.sh                                   # both quants: machines from 16 GB up
+#   stick/build.sh --quant UD-Q4_K_XL --out out/llm-stick-32g.img   # one quant only
+#   stick/build.sh --out out/my-model.img ~/models/my-model.gguf    # any GGUF files
 #
 # Build host: Ubuntu on x86-64 with the packages
 #   shim-signed grub-efi-amd64-signed busybox-static kmod mtools gdisk e2fsprogs cpio zstd
@@ -37,7 +38,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TOP=$(dirname "$HERE")
 WORK=$TOP/work
 REPO=unsloth/Qwen4-35B-A3B-GGUF
-INCLUDE='UD-Q4_K_XL/*.gguf'
+INCLUDES=()
+DEFAULT_INCLUDES=('UD-Q4_K_XL/*.gguf' 'UD-IQ2_XXS/*.gguf')
 KVER=
 IMG=$TOP/out/llm-stick.img
 BOOT_ONLY=0
@@ -56,8 +58,8 @@ SETS=()
 while (( $# )); do
     case "$1" in
         --repo)   REPO=$2; shift 2 ;;
-        --quant)  INCLUDE="$2/*.gguf"; shift 2 ;;
-        --include) INCLUDE=$2; shift 2 ;;
+        --quant)  INCLUDES+=("$2/*.gguf"); shift 2 ;;
+        --include) INCLUDES+=("$2"); shift 2 ;;
         --kernel) KVER=$2; shift 2 ;;
         --out)    IMG=$2; shift 2 ;;
         --set)
@@ -115,18 +117,33 @@ if (( BOOT_ONLY )); then
     [[ -f $IMG ]] || die "--boot-only needs an existing image: $IMG"
 elif (( ${#FILES[@]} == 0 )); then
     command -v hf > /dev/null || die "no GGUF files given and the 'hf' tool is not installed"
-    info "Fetching $REPO $INCLUDE (skipped when already in the Hugging Face cache)"
-    snap=$(hf download "$REPO" --include "$INCLUDE" | tail -n 1)
+    (( ${#INCLUDES[@]} )) || INCLUDES=("${DEFAULT_INCLUDES[@]}")
+    info "Fetching ${INCLUDES[*]} from $REPO (skipped when already in the Hugging Face cache)"
+    hf_args=()
+    for p in "${INCLUDES[@]}"; do hf_args+=(--include "$p"); done
+    snap=$(hf download "$REPO" "${hf_args[@]}" | tail -n 1)
     snap=${snap#path=}          # newer hf versions print "path=<dir>"
-    # shellcheck disable=SC2206   # the pattern is expanded here, inside the snapshot
-    FILES=("$snap"/$INCLUDE)
+    for p in "${INCLUDES[@]}"; do
+        # shellcheck disable=SC2206   # the pattern is expanded here, inside the snapshot
+        FILES+=("$snap"/$p)
+    done
 fi
 data_bytes=0
+declare -A PLACED=()            # a file's real path -> its name in the image
 (( BOOT_ONLY )) || { rm -rf "$WORK/data"; mkdir -p "$WORK/data"; }
 for f in "${FILES[@]}"; do
     [[ -f $f ]] || die "model file not found: $f"
     real=$(readlink -f "$f")
-    ln "$real" "$WORK/data/$(basename "$f")" 2> /dev/null || cp --reflink=auto "$real" "$WORK/data/$(basename "$f")"
+    dst=$WORK/data/$(basename "$f")
+    if [[ -n ${PLACED[$real]:-} ]]; then
+        # The same file under a second name, as the n-gram table that the quants of Qwen4
+        # share: a hard link, so the image holds it once.
+        ln "${PLACED[$real]}" "$dst"
+        info "Model file $(basename "$f") (the same file as $(basename "${PLACED[$real]}"), stored once)"
+        continue
+    fi
+    ln "$real" "$dst" 2> /dev/null || cp --reflink=auto "$real" "$dst"
+    PLACED[$real]=$dst
     data_bytes=$(( data_bytes + $(stat -c %s "$real") ))
     info "Model file $(basename "$f") ($(( $(stat -c %s "$real") >> 20 )) MiB)"
 done
@@ -255,7 +272,7 @@ else
     cp "$HERE/llm.conf" "$WORK/llm.conf"
 fi
 if (( ${#SETS[@]} )); then
-    { printf '\n# Preset when this image was built.\n'; printf '%s\n' "${SETS[@]}"; } >> "$WORK/llm.conf"
+    { printf '\n# Preset when this image was built, for all models.\n[*]\n'; printf '%s\n' "${SETS[@]}"; } >> "$WORK/llm.conf"
 fi
 mcopy -i "$ESP" "$WORK/vmlinuz" "$WORK/initrd.img" "$WORK/llm.conf" ::/
 
