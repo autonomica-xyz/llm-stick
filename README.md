@@ -55,6 +55,8 @@ stick/vm.sh --stop
 stick/write-usb.sh out/llm-stick.img /dev/sdX
 ```
 
+To try the whole pipeline in a couple of minutes without downloading 49 GB of weights, build with the 1 MB toy model first (`stick/build.sh --repo ggml-org/models --include 'tinyllamas/stories260K.gguf' --out out/tiny.img`, then `stick/vm.sh --img out/tiny.img --mem 4G`).
+
 `build.sh` builds llama.cpp on first use, packs the initramfs and writes the image.
 `vm.sh` attaches the image as a read-only USB drive behind UEFI firmware, with one Ethernet card
 and a DHCP server, and forwards the guest's port 8080 to `127.0.0.1:18080`. It can also boot a
@@ -232,6 +234,25 @@ MTP=0
 ```
 
 `stick/build.sh --set KEY=VALUE` presets a key for all models on an image.
+
+## Hardware compatibility
+
+| Component | Support | Notes |
+|---|---|---|
+| CPU | x86-64 (SSE4.2 through AVX2, AVX-512, AVX-VNNI) | One llama.cpp build ships all CPU variants and picks the best ISA at start |
+| Firmware | UEFI (x86-64), Secure Boot on or off | Uses Canonical's signed shim + GRUB; no legacy BIOS boot |
+| Network | Built-in wired Ethernet and USB Ethernet adapters | Hot-plugged adapters get DHCP automatically; Wi-Fi is not supported |
+| GPU | Not used | CPU-only inference; display stays on the firmware framebuffer |
+| RAM | 16 GB+ for the default image (less for smaller GGUFs) | Integrated graphics may reserve ~2 GB from nominal RAM |
+| Storage | USB 3 stick (64 GB for default image) | Mounted read-only; internal disks are never touched |
+
+## Troubleshooting
+
+- **Browser hangs on the address.** Make sure the URL starts with `http://`, not `https://`. The server does not speak TLS.
+- **No IP address appears on screen.** Connect a wired Ethernet cable (or USB Ethernet adapter) to a network with DHCP. Wi-Fi is intentionally omitted.
+- **16 GB laptop gets an 8,192-token context.** Integrated graphics often reserve ~2 GB of RAM, leaving ~14 GB for the OS. You can still override `CTX` in `llm.conf` or build a stick with a smaller model.
+- **Editing `llm.conf` from Windows or macOS.** Mount the `LLMBOOT` FAT32 partition and edit `llm.conf` directly; CRLF line endings and missing trailing newlines are handled automatically.
+- **Running the script tests locally.** `python3 stick/test.py` checks shell syntax, `llm.conf` parsing, model sizing logic, CLI flags, and `check.py` against a local mock server without needing root, QEMU, or model downloads.
 
 ## How it works
 

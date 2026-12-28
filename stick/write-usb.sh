@@ -7,17 +7,23 @@
 # filesystem of the running system.
 set -euo pipefail
 
+usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
 die() { echo "error: $*" >&2; exit 1; }
-(( $# == 2 )) || { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; exit 1; }
+if (( $# == 1 )) && [[ $1 == -h || $1 == --help ]]; then
+    usage
+    exit 0
+fi
+(( $# == 2 )) || { usage >&2; exit 1; }
 IMG=$1; DEV=$2
 [[ -f $IMG ]] || die "$IMG not found"
 [[ -b $DEV ]] || die "$DEV is not a block device"
+DEV=$(readlink -f "$DEV")
 
 read -r type tran size < <(lsblk -bdno TYPE,TRAN,SIZE "$DEV")
 [[ $type == disk ]] || die "$DEV is a $type, not a whole disk"
 [[ $tran == usb ]] || die "$DEV is not a USB drive (transport: ${tran:-none})"
 img_size=$(stat -c %s "$IMG")
-(( size >= img_size )) || die "$DEV holds $(( size >> 30 )) GiB, the image needs $(( (img_size >> 30) + 1 )) GiB"
+(( size >= img_size )) || die "$DEV holds $(( size >> 30 )) GiB, the image needs $(( (img_size + (1 << 30) - 1) >> 30 )) GiB"
 for mp in / /boot /boot/efi /home; do
     src=$(findmnt -no SOURCE "$mp" 2> /dev/null) || continue
     [[ $(lsblk -no PKNAME "$src" 2> /dev/null | head -n 1) == "${DEV#/dev/}" ]] && die "$DEV holds $mp of this system"
