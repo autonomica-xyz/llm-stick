@@ -125,6 +125,9 @@ Both are quantizations of the same model from
 files: the weights, which are held in RAM, and an 11.5 GB n-gram table, which stays on the stick
 and is read row by row. **The stick has to stay plugged in while the server runs.**
 
+The 16 GB build also ran in a guest with 14 GB, for laptops whose graphics reserve part of the
+RAM. The stick then picks a context of 8,192 tokens.
+
 The 2-bit build gives up some quality. [Unsloth's measurements](https://unsloth.ai/docs/models/qwen4)
 put its agreement with the unquantized model's top token at 84.0%, against 93.2% for UD-Q4_K_XL.
 They also advise `min_p=0.01` and `presence_penalty=1.5` for their smallest quants, which
@@ -141,11 +144,18 @@ Xeon W-10885M).
 stick/build.sh --quant UD-IQ4_XS --out out/qwen4-iq4xs.img
 
 # files from another Hugging Face repository
+stick/build.sh --repo unsloth/gemma-4-26B-A4B-it-GGUF \
+    --include 'gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf' --out out/gemma4.img
+
+# a 1 MB toy model, to try the whole pipeline in a minute
 stick/build.sh --repo ggml-org/models --include 'tinyllamas/stories260K.gguf' --out out/tiny.img
 
 # GGUF files you already have; for a split model, every part
 stick/build.sh --out out/my-model.img ~/models/my-model.gguf
 ```
+
+The gemma-4 and the toy image have been booted in a VM. gemma-4 is a 17 GB file and needs a machine
+with 24 GB.
 
 What to check for a new model:
 
@@ -223,13 +233,16 @@ stick/rootfs/         the files of the initramfs that are not copied from the bu
 |---|---|
 | Generation on a 32 GB laptop, UD-Q4_K_XL | 11.0 tokens/s over 128 tokens (CPU model not recorded) |
 | Server memory, UD-Q4_K_XL, 32 GB guest | 24.4 GiB after loading, 25.1 GiB after a 6,784-token prompt; 5.8 GiB left |
-| Server memory, UD-IQ2_XXS, 16 GB guest | 11.8 GiB after loading, 12.6 GiB after a 3,282-token prompt and a 500-token answer; 2.7 GiB left |
+| Server memory, UD-IQ2_XXS, 16 GB guest | 11.2 GiB after loading, 11.7 GiB after a 3,282-token prompt; 3.6 GiB left |
+| Server memory, UD-IQ2_XXS, 14 GB guest | 11.0 GiB after loading, 11.5 GiB after the same prompt; 1.8 GiB left |
+| Server memory, gemma-4-26B-A4B UD-Q4_K_XL, 24 GB guest | 16.9 GiB after loading, 17.4 GiB after a 3,396-token prompt; 5.5 GiB left |
 | Power-on to ready, UD-Q4_K_XL from a stick that reads 125 MB/s | 220 s |
 | Writing the 37 GB image to that stick (Kingston DataTraveler 70) | 1 hour, at 10 MB/s |
 
-Tested so far: QEMU/KVM guests with 16 and 32 GB, and one 32 GB laptop. In QEMU these network
-cards got a DHCP lease: e1000e, e1000, igb, virtio-net, vmxnet3, rtl8139 and a USB CDC Ethernet
-adapter. Secure Boot was tested in QEMU with OVMF and Microsoft's keys enrolled.
+Tested so far: QEMU/KVM guests with 14 to 32 GB, and one 32 GB laptop with the default build. The
+16 GB build has not run on a real machine yet. In QEMU these network cards got a DHCP lease:
+e1000e, e1000, igb, virtio-net, vmxnet3, rtl8139 and a USB CDC Ethernet adapter. Secure Boot was
+tested in QEMU with OVMF and Microsoft's keys enrolled.
 
 To measure a machine, run `stick/check.py http://<address>:8080` from another one.
 
@@ -256,9 +269,10 @@ To measure a machine, run `stick/check.py http://<address>:8080` from another on
 | The stick is not in the boot menu | Enable USB boot in the firmware setup; see Secure Boot above |
 | Loading takes very long | Use a USB 3 port |
 
-## What an image contains
+## Licence
 
-The scripts in this repository are the whole project. An image they build also contains software
-copied from the build machine (Ubuntu's kernel, modules and firmware files, busybox, kmod, glibc,
-shim, GRUB), llama.cpp built from source, and the model. If you pass an image on, the licences of
-those apply to it.
+The scripts in this repository are under the [MIT licence](LICENSE).
+
+An image they build also contains software copied from the build machine (Ubuntu's kernel, modules
+and firmware files, busybox, kmod, glibc, shim, GRUB), llama.cpp built from source, and the model.
+If you pass an image on, the licences of those apply to it.
