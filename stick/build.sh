@@ -7,16 +7,25 @@
 #
 #   stick/build.sh [options] [FILE.gguf ...]
 #
-# Without files the model comes from Hugging Face (--repo, --quant). For a split model
-# pass every part.
+# Without files the model comes from Hugging Face (--repo with --quant or --include). For a
+# split model pass every part.
 #
 #   --repo ID       Hugging Face repository          (default unsloth/Qwen4-35B-A3B-GGUF)
 #   --quant NAME    directory of the quant in it     (default UD-Q4_K_XL)
+#   --include GLOB  files to take from the repository instead, for one that has no
+#                   directory per quant, e.g. --include 'gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf'
 #   --kernel VER    kernel version to ship           (default: newest installed one)
 #   --out FILE      image to write                   (default out/llm-stick.img)
+#   --set KEY=VALUE llm.conf setting to preset on this image; may be repeated
 #   --boot-only     rewrite only the boot partition of an existing image (new scripts,
-#                   llm.conf, kernel or llama.cpp); the model partition is left alone.
-#                   On a stick: dd the first 301 MiB of the image over it afterwards.
+#                   kernel or llama.cpp); the model partition and the image's llm.conf are
+#                   kept. Prints the command that copies that partition onto a written stick.
+#
+# Examples:
+#   stick/build.sh                                   # UD-Q4_K_XL, for machines with 32 GB
+#   stick/build.sh --quant UD-IQ2_XXS --out out/llm-stick-16g.img --set MTP=0 \
+#       --set 'EXTRA_ARGS=--min-p 0.01 --presence-penalty 1.5'      # for machines with 16 GB
+#   stick/build.sh --out out/my-model.img ~/models/my-model.gguf    # any GGUF file
 #
 # Build host: Ubuntu on x86-64 with the packages
 #   shim-signed grub-efi-amd64-signed busybox-static kmod mtools gdisk e2fsprogs cpio zstd
@@ -28,7 +37,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TOP=$(dirname "$HERE")
 WORK=$TOP/work
 REPO=unsloth/Qwen4-35B-A3B-GGUF
-QUANT=UD-Q4_K_XL
+INCLUDE='UD-Q4_K_XL/*.gguf'
 KVER=
 IMG=$TOP/out/llm-stick.img
 BOOT_ONLY=0
@@ -43,12 +52,20 @@ die()  { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
 
 FILES=()
+SETS=()
 while (( $# )); do
     case "$1" in
         --repo)   REPO=$2; shift 2 ;;
-        --quant)  QUANT=$2; shift 2 ;;
+        --quant)  INCLUDE="$2/*.gguf"; shift 2 ;;
+        --include) INCLUDE=$2; shift 2 ;;
         --kernel) KVER=$2; shift 2 ;;
         --out)    IMG=$2; shift 2 ;;
+        --set)
+            case ${2%%=*} in
+                CTX|THREADS|PORT|PARALLEL|MTP|API_KEY|MODEL|EXTRA_ARGS) [[ $2 == *=* ]] || die "--set needs KEY=VALUE" ;;
+                *) die "--set: unknown llm.conf key '${2%%=*}'" ;;
+            esac
+            SETS+=("$2"); shift 2 ;;
         --boot-only) BOOT_ONLY=1; shift ;;
         -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
         -*)       die "unknown option $1" ;;
@@ -98,10 +115,11 @@ if (( BOOT_ONLY )); then
     [[ -f $IMG ]] || die "--boot-only needs an existing image: $IMG"
 elif (( ${#FILES[@]} == 0 )); then
     command -v hf > /dev/null || die "no GGUF files given and the 'hf' tool is not installed"
-    info "Fetching $REPO $QUANT (skipped when already in the Hugging Face cache)"
-    snap=$(hf download "$REPO" --include "$QUANT/*.gguf" | tail -n 1)
+    info "Fetching $REPO $INCLUDE (skipped when already in the Hugging Face cache)"
+    snap=$(hf download "$REPO" --include "$INCLUDE" | tail -n 1)
     snap=${snap#path=}          # newer hf versions print "path=<dir>"
-    FILES=("$snap/$QUANT"/*.gguf)
+    # shellcheck disable=SC2206   # the pattern is expanded here, inside the snapshot
+    FILES=("$snap"/$INCLUDE)
 fi
 data_bytes=0
 (( BOOT_ONLY )) || { rm -rf "$WORK/data"; mkdir -p "$WORK/data"; }
@@ -230,13 +248,23 @@ mcopy -i "$ESP" "$MOKMGR" ::/EFI/BOOT/mmx64.efi
 # Ubuntu's GRUB reads /EFI/ubuntu/grub.cfg, and the one next to itself if that is missing.
 mcopy -i "$ESP" "$WORK/grub.cfg" ::/EFI/ubuntu/grub.cfg
 mcopy -i "$ESP" "$WORK/grub.cfg" ::/EFI/BOOT/grub.cfg
-mcopy -i "$ESP" "$WORK/vmlinuz" "$WORK/initrd.img" "$HERE/llm.conf" ::/
+rm -f "$WORK/llm.conf"
+if (( BOOT_ONLY )); then
+    mcopy -i "$IMG@@1M" ::/llm.conf "$WORK/llm.conf"        # the settings this image has
+else
+    cp "$HERE/llm.conf" "$WORK/llm.conf"
+fi
+if (( ${#SETS[@]} )); then
+    { printf '\n# Preset when this image was built.\n'; printf '%s\n' "${SETS[@]}"; } >> "$WORK/llm.conf"
+fi
+mcopy -i "$ESP" "$WORK/vmlinuz" "$WORK/initrd.img" "$WORK/llm.conf" ::/
 
 if (( BOOT_ONLY )); then
     have=$(sgdisk -i 1 "$IMG" | awk '/^Partition size/ {print $3}')
     (( have == esp_mb * 2048 )) || die "the boot partition of $IMG is not $esp_mb MiB: rebuild without --boot-only"
     dd if="$ESP" of="$IMG" bs=1M seek=1 conv=notrunc status=none
     info "Done: boot partition of $IMG replaced"
+    echo "    onto a written stick:  sudo dd if=$IMG of=/dev/sdX bs=1M skip=1 seek=1 count=$esp_mb conv=fsync"
     exit 0
 fi
 

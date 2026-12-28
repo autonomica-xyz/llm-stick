@@ -52,9 +52,18 @@ name=${MODEL##*/}; name=${name%.gguf}; name=${name%-00001-of-*}
 echo "$name" > $STATE/model
 
 # ---- memory --------------------------------------------------------------------------
-# The weights are held in RAM whole: that is the first file of a split model. The n-gram
-# table in the second file stays on the stick and is looked up row by row.
-size=$(stat -c %s "$MODEL")
+# The weights are held in RAM whole. Of a split model that is every part, except a part that
+# holds a per-layer embedding table (the n-gram table of Qwen4): that one stays on the stick
+# and is looked up row by row.
+case "$MODEL" in
+*-00001-of-*.gguf) set -- "${MODEL%-00001-of-*}"-[0-9][0-9][0-9][0-9][0-9]-of-"${MODEL##*-of-}" ;;
+*) set -- "$MODEL" ;;
+esac
+size=0
+for part; do
+    [ "$part" != "$MODEL" ] && head -c 1048576 "$part" | grep -q per_layer_token_embd && continue
+    size=$((size + $(stat -L -c %s "$part")))
+done
 mem_kb=$(awk '/^MemTotal/{print $2}' /proc/meminfo)
 spare_mb=$(( (mem_kb >> 10) - (size >> 20) ))
 [ $spare_mb -lt 2560 ] &&

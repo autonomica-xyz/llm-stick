@@ -18,7 +18,7 @@ while :; do
         for f in /run/net/*.ip; do
             [ -e "$f" ] || continue
             i=${f##*/}
-            echo " Address   http://$(cat "$f"):$port/   (${i%.ip})$K"
+            echo " Address   http://$(cat "$f"):$port/   (${i%.ip}; plain http, not https)$K"
             n=1
         done
         [ $n = 0 ] && echo " Address   none yet: waiting for DHCP on a wired Ethernet port$K"
