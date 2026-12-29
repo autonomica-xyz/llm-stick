@@ -1,0 +1,37 @@
+[
+  {
+    "Number": 0,
+    "FriendlyName": "Samsung SSD 980",
+    "Size": 512110190592,
+    "BusType": "NVMe",
+    "IsBoot": true,
+    "IsSystem": true
+  },
+  {
+    "Number": 1,
+    "FriendlyName": "WDC Internal HDD",
+    "Size": 1000204886016,
+    "BusType": "SATA",
+    "IsBoot": false,
+    "IsSystem": false
+  },
+  {
+    "Number": 2,
+    "FriendlyName": "Kingston DataTraveler 3.0",
+    "Vendor": "Kingston",
+    "Size": 64023257088,
+    "BusType": "USB",
+    "IsBoot": false,
+    "IsSystem": false,
+    "Mount": "E:"
+  },
+  {
+    "Number": 3,
+    "FriendlyName": "SanDisk Cruzer",
+    "Vendor": "SanDisk",
+    "Size": 7747397632,
+    "BusType": "USB",
+    "IsBoot": false,
+    "IsSystem": false
+  }
+]

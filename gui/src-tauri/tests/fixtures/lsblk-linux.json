@@ -1,0 +1,73 @@
+{
+  "blockdevices": [
+    {
+      "name": "nvme0n1",
+      "type": "disk",
+      "tran": "nvme",
+      "size": 512110190592,
+      "vendor": null,
+      "model": "Samsung SSD 980",
+      "rm": false,
+      "hotplug": false,
+      "mountpoints": [null],
+      "children": [
+        {"name": "nvme0n1p1", "type": "part", "mountpoints": ["/boot/efi"]},
+        {"name": "nvme0n1p2", "type": "part", "mountpoints": ["/"]}
+      ]
+    },
+    {
+      "name": "sda",
+      "type": "disk",
+      "tran": "sata",
+      "size": 1000204886016,
+      "vendor": "ATA",
+      "model": "Internal HDD",
+      "rm": false,
+      "hotplug": false,
+      "mountpoints": [null]
+    },
+    {
+      "name": "sdb",
+      "type": "disk",
+      "tran": "usb",
+      "size": 64023257088,
+      "vendor": "Kingston",
+      "model": "DataTraveler 3.0",
+      "rm": true,
+      "hotplug": true,
+      "mountpoints": [null],
+      "children": [
+        {"name": "sdb1", "type": "part", "fstype": "vfat", "label": "USB", "mountpoints": ["/media/usb"]}
+      ]
+    },
+    {
+      "name": "sdc",
+      "type": "disk",
+      "tran": "usb",
+      "size": 7747397632,
+      "vendor": "SanDisk",
+      "model": "Cruzer",
+      "rm": true,
+      "hotplug": true,
+      "mountpoints": [null]
+    },
+    {
+      "name": "vda",
+      "type": "disk",
+      "tran": "virtio",
+      "size": 274877906944,
+      "vendor": "0x1af4",
+      "model": null,
+      "rm": false,
+      "hotplug": false,
+      "mountpoints": ["/"]
+    },
+    {
+      "name": "loop0",
+      "type": "loop",
+      "size": 1234,
+      "rm": false,
+      "mountpoints": [null]
+    }
+  ]
+}

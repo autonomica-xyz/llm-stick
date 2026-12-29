@@ -1,13 +1,71 @@
 #!/bin/sh
 # Keeps a DHCP client on every wired Ethernet interface, including ones plugged in later
-# (USB adapters, docks). Wi-Fi is not supported.
+# (USB adapters, docks). When llm.conf sets WIFI_SSID, wireless interfaces are joined to
+# that network first. WIFI_PSK is never written to the event log.
 . /lib/llm/common.sh
 
+# wpa_escape TEXT: quote a wpa_supplicant string value.
+wpa_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+# wifi_conf: write the wpa_supplicant config for the network in llm.conf.
+wifi_conf() {
+    ssid=$1 psk=$2 country=$3 file=$4
+    {
+        echo "ctrl_interface=/run/wpa"
+        [ -n "$country" ] && echo "country=$country"
+        echo "network={"
+        echo "    ssid=\"$(wpa_escape "$ssid")\""
+        if [ -n "$psk" ]; then
+            echo "    psk=\"$(wpa_escape "$psk")\""
+        else
+            echo "    key_mgmt=NONE"
+        fi
+        echo "}"
+    } > "$file"
+    chmod 600 "$file"
+}
+
+# join_wifi IFACE: associate IFACE with WIFI_SSID. Returns 0 when wpa_supplicant is running.
+join_wifi() {
+    i=$1
+    ssid=$(conf_get WIFI_SSID)
+    [ -n "$ssid" ] || return 1
+    [ -x /sbin/wpa_supplicant ] || {
+        ev "net: $i is Wi-Fi, but this image has no wpa_supplicant"
+        return 1
+    }
+    psk=$(conf_get WIFI_PSK)
+    country=$(conf_get WIFI_COUNTRY)
+    mkdir -p /run/wpa
+    wifi_conf "$ssid" "$psk" "$country" /run/net/wpa.$i.conf
+    if [ -n "$country" ] && [ -x /sbin/iw ]; then
+        iw reg set "$country" 2>/dev/null
+    fi
+    ip link set "$i" up
+    pid=$(cat /run/net/$i.wpa 2>/dev/null)
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+        wpa_supplicant -B -i "$i" -c /run/net/wpa.$i.conf -P /run/net/$i.wpa \
+            > /dev/null 2>&1
+        ev "net: $i joining Wi-Fi network $ssid"
+    fi
+    return 0
+}
+
 while :; do
+    load_boot_conf
+    wifi_ssid=$(conf_get WIFI_SSID)
+
     for d in /sys/class/net/*; do
         i=${d##*/}
         [ "$(cat "$d/type" 2>/dev/null)" = 1 ] || continue           # Ethernet framing: skips lo and tunnels
-        [ -e "$d/wireless" ] || [ -e "$d/phy80211" ] && continue
+        wireless=0
+        [ -e "$d/wireless" ] || [ -e "$d/phy80211" ] && wireless=1
+        if [ $wireless = 1 ]; then
+            [ -n "$wifi_ssid" ] || continue
+            join_wifi "$i" || continue
+        fi
 
         # An empty pid must never reach kill: "kill 0" signals this script's own process group.
         pid=$(cat /run/net/$i.pid 2>/dev/null)
@@ -40,7 +98,9 @@ while :; do
         [ -e "/sys/class/net/$i" ] && continue
         pid=$(cat "$p")
         [ -n "$pid" ] && kill "$pid" 2>/dev/null
-        rm -f /run/net/$i.pid /run/net/$i.ip /run/net/$i.carrier
+        wpa=$(cat /run/net/$i.wpa 2>/dev/null)
+        [ -n "$wpa" ] && kill "$wpa" 2>/dev/null
+        rm -f /run/net/$i.pid /run/net/$i.ip /run/net/$i.carrier /run/net/$i.wpa /run/net/wpa.$i.conf
         ev "net: $i removed"
     done
     sleep 2
