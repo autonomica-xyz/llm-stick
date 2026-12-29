@@ -77,5 +77,4 @@ Installers land in `gui/src-tauri/target/release/bundle/`:
 - macOS: `.app` and `.dmg`
 - Windows: `.msi` and `.exe` NSIS installer
 
-GitHub Actions workflow `.github/workflows/gui.yml` runs lint, typecheck, unit tests, and
-desktop builds on Ubuntu, macOS, and Windows.
+Run lint, typecheck, unit tests, and desktop builds locally on Ubuntu, macOS, and Windows.
