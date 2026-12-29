@@ -2,7 +2,7 @@
 # Builds a USB stick image that boots straight into an OpenAI-compatible inference server.
 #
 #   UEFI -> shim + GRUB (signed, so Secure Boot can stay on) -> Ubuntu kernel
-#        -> initramfs: DHCP on every wired Ethernet port, llama-server on port 8080
+#        -> initramfs: DHCP on Ethernet (and Wi-Fi when llm.conf sets WIFI_SSID), llama-server on port 8080
 #        -> the GGUF model, read from the second partition into RAM
 #
 #   stick/build.sh [options] [FILE.gguf ...]
@@ -31,6 +31,7 @@
 # Build host: Ubuntu on x86-64 with the packages
 #   shim-signed grub-efi-amd64-signed busybox-static kmod mtools gdisk e2fsprogs cpio zstd
 #   python3 cmake ninja-build g++ git
+#   wpasupplicant iw          # optional: Wi-Fi at boot when llm.conf sets WIFI_SSID
 # The kernel image in /boot is readable by root only: sudo is used for that one file.
 set -euo pipefail
 
@@ -64,7 +65,7 @@ while (( $# )); do
         --out)    IMG=$2; shift 2 ;;
         --set)
             case ${2%%=*} in
-                CTX|THREADS|PORT|PARALLEL|MTP|API_KEY|MODEL|EXTRA_ARGS) [[ $2 == *=* ]] || die "--set needs KEY=VALUE" ;;
+                CTX|THREADS|PORT|PARALLEL|MTP|API_KEY|MODEL|EXTRA_ARGS|WIFI_SSID|WIFI_PSK|WIFI_COUNTRY) [[ $2 == *=* ]] || die "--set needs KEY=VALUE" ;;
                 *) die "--set: unknown llm.conf key '${2%%=*}'" ;;
             esac
             SETS+=("$2"); shift 2 ;;
@@ -190,7 +191,7 @@ done
 # the screen stays on the firmware framebuffer. Dependencies are added from modules.dep.
 MODULE_DIRS=(
     drivers/net/ethernet drivers/net/usb drivers/net/phy drivers/net/mdio drivers/net/pcs
-    drivers/net/vmxnet3 drivers/net/hyperv
+    drivers/net/wireless drivers/net/vmxnet3 drivers/net/hyperv
     drivers/usb/host drivers/usb/storage drivers/usb/typec drivers/thunderbolt
     drivers/mmc drivers/misc/cardreader drivers/ata drivers/nvme/host drivers/scsi drivers/hv
     drivers/hid drivers/input/serio drivers/i2c/busses drivers/mfd
@@ -229,14 +230,26 @@ EOF
 cp "$MODS"/modules.{builtin,builtin.modinfo,order} "$R/lib/modules/$KVER/"
 depmod -b "$R" "$KVER"
 
-# Firmware those drivers ask for (network chips mostly). Files over 2 MiB are left out:
-# they belong to data-centre adapters.
+# Firmware those drivers ask for (network chips mostly). Wired-adapter files over
+# 2 MiB are left out: they belong to data-centre adapters. Wi-Fi firmware is kept
+# up to 8 MiB so common laptop chips can associate.
 ( cd "$MODS" && xargs modinfo -F firmware < "$WORK/modules.list" ) | sort -u | while read -r fw; do
     for src in "/lib/firmware/$fw" "/lib/firmware/$fw.zst"; do
         [[ -f $src ]] || continue
-        (( $(stat -L -c %s "$src") <= 2097152 )) && install -D -m 644 "$src" "$R/lib/firmware/${src#/lib/firmware/}"
+        max=2097152
+        [[ $fw == *iwlwifi* || $fw == *ath* || $fw == *rtw* || $fw == *brcm* || $fw == *mediatek* || $fw == *mt76* ]] && max=8388608
+        (( $(stat -L -c %s "$src") <= max )) && install -D -m 644 "$src" "$R/lib/firmware/${src#/lib/firmware/}"
         break
     done
+done
+
+# Wi-Fi userspace, when the build host has it. The stick still boots without these;
+# llm-net then reports that Wi-Fi was requested but the tools are missing.
+for t in wpa_supplicant wpa_cli iw; do
+    if command -v "$t" > /dev/null; then
+        install -D -m 755 "$(readlink -f "$(command -v "$t")")" "$R/sbin/$t"
+        copy_libs "$R/sbin/$t"
+    fi
 done
 
 ( cd "$R" && find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc -R 0:0 --quiet ) |

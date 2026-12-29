@@ -21,7 +21,7 @@ while :; do
             echo " Address   http://$(cat "$f"):$port/   (${i%.ip}; plain http, not https)$K"
             n=1
         done
-        [ $n = 0 ] && echo " Address   none yet: waiting for DHCP on a wired Ethernet port$K"
+        [ $n = 0 ] && echo " Address   none yet: waiting for DHCP on Ethernet or Wi-Fi$K"
         if [ -e $STATE/key ]; then
             echo " API       OpenAI-compatible at /v1, chat page at /. Needs the API_KEY from llm.conf$K"
         else

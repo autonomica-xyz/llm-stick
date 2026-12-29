@@ -25,7 +25,8 @@ if ! grep -q ' /models ' /proc/mounts; then
 fi
 
 # ---- settings: llm.conf on the boot partition ----------------------------------------
-if dev=$(wait_label LLMBOOT 5) && mount -t vfat -o ro "$dev" /boot 2>/dev/null; then
+load_boot_conf
+if [ ! -f $STATE/llm.conf ] && dev=$(wait_label LLMBOOT 5) && mount -t vfat -o ro "$dev" /boot 2>/dev/null; then
     tr -d '\r' < /boot/llm.conf > $STATE/llm.conf 2>/dev/null
     umount /boot
 fi

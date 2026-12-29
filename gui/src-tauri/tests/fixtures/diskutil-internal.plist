@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>DeviceIdentifier</key>
+	<string>disk0</string>
+	<key>Internal</key>
+	<true/>
+	<key>WholeDisk</key>
+	<true/>
+	<key>Removable</key>
+	<false/>
+	<key>Ejectable</key>
+	<false/>
+	<key>BusProtocol</key>
+	<string>Apple Fabric</string>
+	<key>TotalSize</key>
+	<integer>1000555581440</integer>
+	<key>MediaName</key>
+	<string>APPLE SSD AP1024Z</string>
+	<key>MountPoint</key>
+	<string></string>
+</dict>
+</plist>

@@ -20,7 +20,7 @@ GGUF models.
 
 - x86-64 with UEFI firmware. There is no legacy BIOS boot.
 - Wired Ethernet with a DHCP server on the network: a built-in port, or a USB Ethernet adapter.
-  Wi-Fi is not supported.
+  Wi-Fi works when `WIFI_SSID` is set in `llm.conf` and the image was built with `wpasupplicant`.
 - 16 GB of RAM or more for the default build
   ([which model a machine gets](#which-model-a-machine-gets)).
 - A USB 3 port. USB 2 works but the model then takes many minutes to load.
@@ -54,6 +54,10 @@ stick/check.py http://127.0.0.1:18080        # once work/vm/serial.log says "rea
 stick/vm.sh --stop
 stick/write-usb.sh out/llm-stick.img /dev/sdX
 ```
+
+A desktop GUI for the same flow lives in [`gui/`](gui/README.md): pick the target machine's
+RAM, optionally enter Wi-Fi, choose a detected USB stick, and write it. Dry-run mode walks
+the wizard without erasing a drive.
 
 `build.sh` builds llama.cpp on first use, packs the initramfs and writes the image.
 `vm.sh` attaches the image as a read-only USB drive behind UEFI firmware, with one Ethernet card
@@ -221,6 +225,9 @@ once at boot.
 | `API_KEY` | none | when set, clients must send `Authorization: Bearer <key>` |
 | `MODEL` | the largest that fits, see [above](#which-model-a-machine-gets) | file on the second partition to load |
 | `EXTRA_ARGS` | none | more `llama-server` arguments; the model partition is at `/models` |
+| `WIFI_SSID` | none | when set, join this Wi-Fi network at boot |
+| `WIFI_PSK` | none | WPA2 passphrase; empty for an open network. Never printed on the screen |
+| `WIFI_COUNTRY` | none | ISO-3166-1 alpha-2 regulatory domain, for example `US` |
 
 A line with a model's name in brackets starts settings for that model only. `*` stands for any
 text, and `[*]` goes back to all models. The default file uses this for the 2-bit quantization:
@@ -240,7 +247,8 @@ UEFI firmware
  └─ shim, GRUB        Canonical's signed binaries, so Secure Boot can stay on
      └─ Ubuntu kernel + initramfs        the whole system: 111 MiB in RAM
          ├─ /etc/rc           loads drivers for the hardware it finds
-         ├─ sbin/llm-net      DHCP on every wired Ethernet interface, also ones plugged in later
+         ├─ sbin/llm-net      DHCP on every wired Ethernet interface, also ones plugged in later,
+         │                    and Wi-Fi when llm.conf sets WIFI_SSID
          ├─ sbin/llm-serve    picks the model, sizes the context, runs llama-server and
          │                    restarts it if it stops
          └─ sbin/llm-status   the screen
@@ -249,9 +257,10 @@ UEFI firmware
 The image has two partitions: `LLMBOOT` (FAT32, 300 MiB: shim, GRUB, kernel, initramfs, `llm.conf`)
 and `LLMDATA` (ext4, the GGUF files).
 
-The initramfs holds busybox, kmod, llama.cpp and the kernel modules for wired network cards, USB
-and other storage, keyboards and laptop platform drivers, with the firmware files those ask for.
-There are no GPU or Wi-Fi drivers; the screen stays on the firmware's framebuffer.
+The initramfs holds busybox, kmod, llama.cpp and the kernel modules for wired and wireless
+network cards, USB and other storage, keyboards and laptop platform drivers, with the firmware
+files those ask for. There are no GPU drivers; the screen stays on the firmware's framebuffer.
+Wi-Fi needs `wpa_supplicant` on the build host (`wpasupplicant` and `iw`).
 
 llama.cpp is built once for every x86-64 instruction-set level, from the baseline to AVX-512, and
 picks the best one the CPU has when the server starts. The weights are read from the stick
@@ -289,7 +298,8 @@ To measure a machine, run `stick/check.py http://<address>:8080` from another on
 - **Whoever is at the keyboard is root.** The console shell has no password. The system is in RAM
   and the stick is read-only, so nothing persists.
 - **CPU only.** A GPU in the machine is not used.
-- **Wired Ethernet only.**
+- **Network.** Wired Ethernet always. Wi-Fi when `WIFI_SSID` is set and the laptop's chip has a
+  driver and firmware in the image.
 - **Secure Boot** works where the firmware trusts Microsoft's third-party UEFI certificate, which
   signs shim. Where it does not, enable that certificate in the firmware setup or turn Secure Boot
   off.
@@ -299,7 +309,7 @@ To measure a machine, run `stick/check.py http://<address>:8080` from another on
 | What you see | What to do |
 |---|---|
 | The browser cannot open the page | Use `http://`, not `https://` |
-| `Address   none yet` | Check the cable. Wi-Fi is not supported; try a USB Ethernet adapter |
+| `Address   none yet` | Check the cable, or set `WIFI_SSID` / `WIFI_PSK` / `WIFI_COUNTRY` in `llm.conf`. A USB Ethernet adapter also works |
 | `State   FAILED: ...` or the server keeps restarting | Alt+F2 and Enter, then `cat /run/log/events` and `tail /run/log/server.log` |
 | It runs out of memory | Build a smaller quantization, or set a smaller `CTX` |
 | It loaded a smaller model than expected | `cat /run/log/events` on the Alt+F2 shell says how much memory was free and what it passed over; `MODEL` in `llm.conf` forces one |
