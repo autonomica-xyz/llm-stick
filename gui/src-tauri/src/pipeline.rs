@@ -1,5 +1,6 @@
 use crate::conf::{apply_overrides, default_llm_conf};
 use crate::error::{AppError, Result};
+use crate::gpt::{save_partition, SAVE_LABEL, SECTOR};
 use crate::hardware::{build_args, min_stick_bytes, profile_by_id};
 use crate::redact::redact_secrets;
 use crate::repo::{can_build_here, default_image_path, find_repo_root};
@@ -24,6 +25,10 @@ pub struct MakeRequest {
     pub confirm: String,
     pub dry_run: bool,
     pub image_path: Option<String>,
+    /// A partition on the stick for the Wi-Fi networks joined on its screen
+    /// (`stick/build.sh --remember-wifi`). Without it the stick is never written to.
+    #[serde(default)]
+    pub remember_wifi: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,8 +69,8 @@ where
         4,
         "Checking the selected drive",
         Some(format!(
-            "profile={} wifi={} dry_run={}",
-            profile.id, req.wifi.enabled, req.dry_run
+            "profile={} wifi={} remember_wifi={} dry_run={}",
+            profile.id, req.wifi.enabled, req.remember_wifi, req.dry_run
         )),
     );
     check_cancel(&cancel)?;
@@ -101,7 +106,7 @@ where
                 "No image found. Building a stick image currently needs Ubuntu with the packages in the README. Copy a built image onto this machine, or run the GUI on the Ubuntu build host.",
             ));
         }
-        build_image(&root, profile.id, &image, &cancel, &mut emit, &secrets)?;
+        build_image(&root, profile.id, &image, req.remember_wifi, &cancel, &mut emit, &secrets)?;
     } else {
         log(
             &mut emit,
@@ -113,6 +118,7 @@ where
     }
     check_cancel(&cancel)?;
 
+    set_remember_wifi(&image, req.remember_wifi, &mut emit)?;
     provision_image(&image, &req.wifi, &mut emit, &secrets)?;
     check_cancel(&cancel)?;
     write_drive(&image, &drive, &cancel, &mut emit, &secrets)?;
@@ -223,6 +229,7 @@ fn build_image<F>(
     root: &Path,
     profile_id: &str,
     image: &Path,
+    remember_wifi: bool,
     cancel: &Arc<AtomicBool>,
     emit: &mut F,
     secrets: &[&str],
@@ -231,7 +238,10 @@ where
     F: FnMut(ProgressEvent),
 {
     let profile = profile_by_id(profile_id).unwrap();
-    let args = build_args(profile, &image.to_string_lossy());
+    let mut args = build_args(profile, &image.to_string_lossy());
+    if remember_wifi {
+        args.push("--remember-wifi".into());
+    }
     emit(ProgressEvent {
         stage: "build".into(),
         percent: 18,
@@ -271,6 +281,78 @@ where
         return Err(AppError::msg("stick/build.sh failed"));
     }
     Ok(())
+}
+
+/// Size of the partition a stick saves its Wi-Fi networks on, as stick/build.sh makes it.
+const SAVE_MIB: u64 = 16;
+
+/// Gives `image` the partition that remembers Wi-Fi networks, or takes it away, when an
+/// image that is there already was built the other way. The tools for that are the ones
+/// stick/build.sh needs, so a machine that can build an image can also do this.
+fn set_remember_wifi<F>(image: &Path, want: bool, emit: &mut F) -> Result<()>
+where
+    F: FnMut(ProgressEvent),
+{
+    let have = save_partition(image)?;
+    if have.is_some() == want {
+        return Ok(());
+    }
+    if !(which("sgdisk") && which("mke2fs")) {
+        return Err(AppError::msg(if want {
+            "This image was built without the partition that remembers Wi-Fi networks. Build it on Ubuntu with stick/build.sh --remember-wifi, or untick that option."
+        } else {
+            "This image remembers Wi-Fi networks: it was built with --remember-wifi. Tick that option, or use an image built without it."
+        }));
+    }
+    let message = if want {
+        "Adding the partition that remembers Wi-Fi networks"
+    } else {
+        "Removing the partition that remembers Wi-Fi networks"
+    };
+    emit(ProgressEvent {
+        stage: "provision".into(),
+        percent: 44,
+        message: message.into(),
+        log: Some(format!("{message}: {SAVE_LABEL} on {}", image.display())),
+        done: false,
+        error: None,
+    });
+    let path = image.to_string_lossy();
+    if let Some(partition) = have {
+        return tool("sgdisk", &["-d", &partition.number.to_string(), &path]);
+    }
+    // Room after the last partition, the partition, and a file system in it.
+    let grown = fs::metadata(image)?.len() + (SAVE_MIB + 1) * 1024 * 1024;
+    OpenOptions::new().write(true).open(image)?.set_len(grown)?;
+    tool("sgdisk", &["-e", &path])?;
+    tool(
+        "sgdisk",
+        &["-n", &format!("3:0:+{SAVE_MIB}M"), "-t", "3:8300", "-c", &format!("3:{SAVE_LABEL}"), &path],
+    )?;
+    let added = save_partition(image)?
+        .ok_or_else(|| AppError::msg("sgdisk did not add the partition for Wi-Fi networks"))?;
+    tool(
+        "mke2fs",
+        &[
+            "-q", "-F", "-t", "ext4", "-L", SAVE_LABEL, "-m", "0",
+            "-E", &format!("offset={},root_owner=0:0", added.first_sector * SECTOR),
+            &path, &format!("{SAVE_MIB}M"),
+        ],
+    )
+}
+
+/// Runs one of the build host's tools; what it prints goes nowhere.
+fn tool(name: &str, args: &[&str]) -> Result<()> {
+    let status = Command::new(name)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(AppError::msg(format!("{name} {} failed", args.join(" "))))
+    }
 }
 
 fn provision_image<F>(image: &Path, wifi: &WifiConfig, emit: &mut F, secrets: &[&str]) -> Result<()>
@@ -478,5 +560,35 @@ mod tests {
         let small = drives.iter().find(|d| d.id == "sim-small").unwrap();
         assert!(small.too_small);
         assert!(assert_safe_target(small, 32_000_000_000, "sim-small").is_err());
+    }
+
+    #[test]
+    fn an_image_gains_and_loses_the_partition_for_wifi_networks() {
+        if !(which("sgdisk") && which("mke2fs")) {
+            return; // the tools of a build host: without them set_remember_wifi refuses
+        }
+        let image = std::env::temp_dir().join(format!("llm-stick-save-{}.img", std::process::id()));
+        File::create(&image).unwrap().set_len(8 << 20).unwrap();
+        let path = image.to_string_lossy().into_owned();
+        tool("sgdisk", &["-o", "-n", "1:1M:+2M", "-c", "1:LLMBOOT", "-n", "2:3M:+2M", "-c", "2:LLMDATA", &path]).unwrap();
+        let mut events = Vec::new();
+
+        set_remember_wifi(&image, true, &mut |e: ProgressEvent| events.push(e.message)).unwrap();
+        let save = save_partition(&image).unwrap().expect("the partition is there");
+        assert_eq!(save.number, 3);
+        // An ext4 file system with that label: magic at 1080, volume name at 1144.
+        let mut superblock = [0u8; 2048];
+        let mut file = File::open(&image).unwrap();
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(save.first_sector * SECTOR)).unwrap();
+        file.read_exact(&mut superblock).unwrap();
+        assert_eq!(superblock[1080..1082], [0x53, 0xef]);
+        assert_eq!(&superblock[1144..1151], SAVE_LABEL.as_bytes());
+
+        set_remember_wifi(&image, true, &mut |e: ProgressEvent| events.push(e.message)).unwrap();
+        assert_eq!(events.len(), 1, "an image that has it is left alone");
+
+        set_remember_wifi(&image, false, &mut |e: ProgressEvent| events.push(e.message)).unwrap();
+        assert_eq!(save_partition(&image).unwrap(), None);
+        fs::remove_file(image).unwrap();
     }
 }

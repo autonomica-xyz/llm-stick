@@ -21,6 +21,7 @@ describe("llm-stick wizard", () => {
     await user.type(screen.getByLabelText("Search country"), "Slov");
     await user.click(screen.getByRole("option", { name: /SI · Slovenia/i }));
     expect(screen.getByText(/Selected:/)).toHaveTextContent("SI");
+    await user.click(screen.getByLabelText("Remember Wi-Fi networks joined on the stick"));
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(await screen.findByText(/Kingston DataTraveler 70/)).toBeInTheDocument();
@@ -28,6 +29,7 @@ describe("llm-stick wizard", () => {
     await user.click(screen.getByRole("button", { name: /Kingston DataTraveler 70/ }));
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
+    expect(screen.getByText("Saved on the stick")).toBeInTheDocument();
     await user.type(screen.getByPlaceholderText("sim-kingston"), "sim-kingston");
     await user.click(screen.getByRole("button", { name: "Run dry make" }));
     expect(await screen.findByText(/Dry run finished/)).toBeInTheDocument();

@@ -53,6 +53,8 @@ export type MakeRequest = {
   confirm: string;
   dryRun: boolean;
   imagePath?: string | null;
+  /** A partition on the stick for the Wi-Fi networks joined on its screen. */
+  rememberWifi: boolean;
 };
 
 export type ProgressEvent = {

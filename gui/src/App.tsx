@@ -36,6 +36,7 @@ export default function App() {
   const [profileId, setProfileId] = useState("ram32");
   const [wifi, setWifi] = useState<WifiConfig>(emptyWifi);
   const [showPassword, setShowPassword] = useState(false);
+  const [rememberWifi, setRememberWifi] = useState(false);
   const [countryQuery, setCountryQuery] = useState("");
   const [detected, setDetected] = useState<DetectedCountry | null>(null);
   const [drives, setDrives] = useState<UsbDrive[]>([]);
@@ -142,6 +143,7 @@ export default function App() {
         driveId: selectedDrive.id,
         confirm: confirm.trim(),
         dryRun,
+        rememberWifi,
       });
     } catch (e) {
       setBusy(false);
@@ -248,7 +250,8 @@ export default function App() {
             <p className="hint">
               Wired Ethernet always works. Turn Wi-Fi on if the laptop that boots the stick
               should join a wireless network. The password is stored on the stick and is never
-              written to the log.
+              written to the log. A network can also be picked on the stick's own screen, with
+              the W key.
             </p>
             <label className="toggle">
               <input
@@ -323,6 +326,20 @@ export default function App() {
                 {wifiError && <p className="field-error">{wifiError}</p>}
               </div>
             )}
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={rememberWifi}
+                onChange={(e) => setRememberWifi(e.currentTarget.checked)}
+              />
+              <span>Remember Wi-Fi networks joined on the stick</span>
+            </label>
+            <p className="hint">
+              Adds a small partition that the stick writes to. Networks picked on its screen are
+              saved there, their passwords as plain text, and joined again at the next boot.
+              Without it the stick is never written to, and a network picked on its screen is
+              forgotten when the machine is switched off.
+            </p>
           </section>
         )}
 
@@ -384,7 +401,13 @@ export default function App() {
                 <strong>
                   {wifi.enabled
                     ? `${wifi.ssid} (${wifi.country.toUpperCase()})`
-                    : "Off, wired Ethernet only"}
+                    : "Not set: wired Ethernet, or picked on the stick's screen"}
+                </strong>
+              </li>
+              <li>
+                <span>Networks joined on the stick</span>
+                <strong>
+                  {rememberWifi ? "Saved on the stick" : "Forgotten at power-off"}
                 </strong>
               </li>
               <li>

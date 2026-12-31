@@ -1,6 +1,7 @@
 mod conf;
 mod country;
 mod error;
+mod gpt;
 mod hardware;
 mod pipeline;
 mod privilege;

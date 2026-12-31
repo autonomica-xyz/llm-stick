@@ -149,8 +149,8 @@ stick/build.sh --remember-wifi
 
 gets a third partition of 16 MiB, `LLMSAVE`. The networks joined on the screen are saved there and
 joined again at the next boot; `L` in the selector leaves one and forgets it. **Their passphrases
-are stored as plain text: whoever holds the stick can read them.** A stick that is already written
-gets the partition without being written again:
+are stored as plain text: whoever holds the stick can read them.** The GUI has the same choice in
+its Network step. A stick that is already written gets the partition without being written again:
 
 ```sh
 sudo sgdisk -n 3:0:+16M -c 3:LLMSAVE /dev/sdX

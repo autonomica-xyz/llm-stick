@@ -28,6 +28,13 @@ Wi-Fi credentials are written to `llm.conf` as `WIFI_SSID`, `WIFI_PSK`, and `WIF
 Logs and progress events redact the password. Dry-run mode lists simulated USB sticks and
 never opens a block device.
 
+**Remember Wi-Fi networks joined on the stick**, in the Network step, gives the stick the
+partition of `stick/build.sh --remember-wifi`: networks picked on the stick's own screen are
+saved there, their passwords as plain text, and joined again at the next boot. Without it the
+stick is never written to. An image that was built the other way gets the partition added or
+removed before it is written, on a machine with `sgdisk` and `mke2fs`; elsewhere the app says
+which kind of image it needs.
+
 Building a stick image still needs Ubuntu, because `stick/build.sh` copies that machine's
 signed kernel, shim, and GRUB. On macOS and Windows the GUI writes a prepared image.
 
