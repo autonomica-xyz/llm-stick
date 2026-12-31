@@ -4,7 +4,6 @@
 
 hostname llm-stick
 ip link set lo up
-load_boot_conf
 
 # A real UART on ttyS0 gets the event lines and a shell (/sbin/llm-serial).
 [ "$(cat /sys/class/tty/ttyS0/type 2>/dev/null || echo 0)" != 0 ] && : > $STATE/serial

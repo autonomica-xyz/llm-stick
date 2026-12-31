@@ -4,8 +4,8 @@ A USB stick that boots a laptop straight into a local LLM inference server.
 
 Plug it in, pick it in the firmware's boot menu, and a few minutes later the machine serves an
 OpenAI-compatible API and a chat page on port 8080, at an address it got by DHCP. Nothing is
-installed and the laptop's disk is not touched. The whole system runs from RAM and the stick is
-only ever mounted read-only.
+installed and the laptop's disk is not touched. The whole system runs from RAM, and the stick is
+not written to unless you build it to [remember Wi-Fi networks](#wi-fi).
 
 The default build carries [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) in two sizes,
 loads the one that fits the machine it is plugged into, and runs it on the CPU with
@@ -19,8 +19,8 @@ GGUF models.
 **The machine that boots the stick**
 
 - x86-64 with UEFI firmware. There is no legacy BIOS boot.
-- Wired Ethernet with a DHCP server on the network: a built-in port, or a USB Ethernet adapter.
-  Wi-Fi works when `WIFI_SSID` is set in `llm.conf` and the image was built with `wpasupplicant`.
+- A network with a DHCP server: wired Ethernet (a built-in port or a USB adapter), or
+  [Wi-Fi](#wi-fi), which has not run on a real card yet.
 - 16 GB of RAM or more for the default build
   ([which model a machine gets](#which-model-a-machine-gets)).
 - A USB 3 port. USB 2 works but the model then takes many minutes to load.
@@ -37,7 +37,7 @@ GGUF models.
 
   ```sh
   sudo apt install shim-signed grub-efi-amd64-signed busybox-static kmod mtools gdisk e2fsprogs \
-      cpio zstd python3 cmake ninja-build g++ git
+      cpio zstd wpasupplicant iw python3 cmake ninja-build g++ git
   sudo apt install qemu-system-x86 ovmf        # only for stick/vm.sh
   pip install -U huggingface_hub                # the hf tool, only to download models
   ```
@@ -63,7 +63,9 @@ the wizard without erasing a drive.
 `vm.sh` attaches the image as a read-only USB drive behind UEFI firmware, with one Ethernet card
 and a DHCP server, and forwards the guest's port 8080 to `127.0.0.1:18080`. It can also boot a
 written stick (`--img /dev/sdX`), other network cards (`--nic`), less RAM (`--mem 16G`) and
-firmware that enforces Secure Boot (`--secure-boot`). Each script prints its options with `--help`.
+firmware that enforces Secure Boot (`--secure-boot`). With `--writable` the guest can write to the
+image as it could to a stick; the image file stays as it is. Each script prints its options with
+`--help`.
 
 `write-usb.sh` erases the drive. It refuses anything that is not a whole USB disk, asks for the
 device name before writing, and reads the whole image back from the drive afterwards.
@@ -83,7 +85,7 @@ This puts the image's `llm.conf` on the stick, in place of one that was edited t
 1. Plug the stick in, connect the Ethernet cable, and start the machine from the stick. The boot
    menu is on F12, F9 or Esc on most laptops.
 2. The screen shows what the stick is doing. When `State` says `ready`, `Address` is where the
-   server is.
+   server is. Without a cable, W on the keyboard picks a [Wi-Fi](#wi-fi) network.
 3. From any machine on the same network:
 
    ```sh
@@ -107,7 +109,60 @@ The address is `http://`, not `https://`: the server has no TLS, and a browser t
 
 On the machine itself, Alt+F2 and then Enter give a root shell; the logs are in `/run/log/`. A
 serial port, when there is one, gets the event lines and a shell at 115200 baud. Ctrl+Alt+Del
-reboots. To switch off, hold the power button: nothing is ever written to the stick.
+reboots. To switch off, hold the power button.
+
+## Wi-Fi
+
+W on the stick's screen, or `llm-wifi` in a shell on it, lists the networks in range:
+
+```
+ llm-stick: Wi-Fi
+
+ This machine is in no Wi-Fi network.
+ Networks it joins are forgotten when it is switched off.
+
+   1  Test Net                          ####  passphrase
+   2  Open Guest                        ####  open
+
+ 1-9: join.  R: look again.  H: a network that hides its name.  Q: back.
+```
+
+A digit joins that network, after asking for its passphrase when it has one. The passphrase is
+shown while you type: the console reads every keyboard as a US one, so on another layout some
+symbols sit on other keys. The address then comes up on the main screen as a wired one does. With
+a cable plugged in too, the server answers at both addresses.
+
+It joins WPA2 and WPA3 networks with a passphrase, and open ones. It does not do company or
+campus logins (802.1X), WEP, or networks that want a web page filled in first. A guest network
+that keeps its clients apart also keeps them from reaching the server.
+
+**A network known in advance.** `WIFI_SSID` and `WIFI_PSK` in [`llm.conf`](#settings) name a
+network that the stick joins at boot with nobody at its keyboard. The GUI writes these when you
+enter Wi-Fi there. The passphrase is plain text on the boot partition.
+
+**Remembering networks.** By default nothing is written to the stick, and the network has to be
+picked again after every boot. A stick built with
+
+```sh
+stick/build.sh --remember-wifi
+```
+
+gets a third partition of 16 MiB, `LLMSAVE`. The networks joined on the screen are saved there and
+joined again at the next boot; `L` in the selector leaves one and forgets it. **Their passphrases
+are stored as plain text: whoever holds the stick can read them.** A stick that is already written
+gets the partition without being written again:
+
+```sh
+sudo sgdisk -n 3:0:+16M -c 3:LLMSAVE /dev/sdX
+sudo partprobe /dev/sdX
+sudo mke2fs -t ext4 -L LLMSAVE /dev/sdX3
+```
+
+**What is tested.** The selector, WPA2, WPA3, open and hidden networks, a network named in
+`llm.conf`, and the remembering, in a VM against the kernel's simulated radios
+(`mac80211_hwsim`). **No real Wi-Fi card has been tried yet.** The stick carries the kernel's own
+Wi-Fi drivers with the firmware files Ubuntu ships for them. A card that needs a driver from
+outside the kernel will not work.
 
 ## Which model a machine gets
 
@@ -128,10 +183,10 @@ Measured with the default image in QEMU guests, after loading and 13 short reque
 
 | Guest RAM | Model loaded | Context | Server memory | RAM left |
 |---|---|---|---|---|
-| 32 GB | UD-Q4_K_XL | 190,464 | 28.6 GiB | 2.2 GiB |
-| 24 GB | UD-IQ2_XXS | 411,648 | 20.8 GiB | 2.1 GiB |
-| 16 GB | UD-IQ2_XXS | 84,992 | 13.0 GiB | 2.1 GiB |
-| 14 GB | UD-IQ2_XXS | 8,192 | 11.2 GiB | 2.0 GiB |
+| 32 GB | UD-Q4_K_XL | 186,368 | 28.5 GiB | 2.2 GiB |
+| 24 GB | UD-IQ2_XXS | 407,552 | 20.7 GiB | 2.1 GiB |
+| 16 GB | UD-IQ2_XXS | 80,896 | 12.9 GiB | 2.1 GiB |
+| 14 GB | UD-IQ2_XXS | 8,192 | 11.2 GiB | 1.9 GiB |
 
 The 14 GB row stands for a laptop whose graphics reserve 2 GB of its 16: the 2-bit weights then
 leave room for the minimum context only.
@@ -187,7 +242,7 @@ stick/build.sh --out out/my-model.img ~/models/my-model.gguf
 ```
 
 The gemma-4 and the toy image have been booted in a VM. gemma-4 is a 17 GB file and needs a machine
-with 24 GB; in a 24 GB guest it got a context of 224,256 tokens.
+with 24 GB.
 
 Several `--include` options, or several files, put several models on one stick. The stick then
 chooses among them [as above](#which-model-a-machine-gets): the largest that fits the machine.
@@ -225,9 +280,9 @@ once at boot.
 | `API_KEY` | none | when set, clients must send `Authorization: Bearer <key>` |
 | `MODEL` | the largest that fits, see [above](#which-model-a-machine-gets) | file on the second partition to load |
 | `EXTRA_ARGS` | none | more `llama-server` arguments; the model partition is at `/models` |
-| `WIFI_SSID` | none | when set, join this Wi-Fi network at boot |
-| `WIFI_PSK` | none | WPA2 passphrase; empty for an open network. Never printed on the screen |
-| `WIFI_COUNTRY` | none | ISO-3166-1 alpha-2 regulatory domain, for example `US` |
+| `WIFI_SSID` | none | a [Wi-Fi](#wi-fi) network to join at boot |
+| `WIFI_PSK` | none | its passphrase; leave it out for an open network. Never shown on the screen |
+| `WIFI_COUNTRY` | none | two-letter code of the country the machine is in, for example `US` |
 
 A line with a model's name in brackets starts settings for that model only. `*` stands for any
 text, and `[*]` goes back to all models. The default file uses this for the 2-bit quantization:
@@ -245,22 +300,24 @@ MTP=0
 ```
 UEFI firmware
  └─ shim, GRUB        Canonical's signed binaries, so Secure Boot can stay on
-     └─ Ubuntu kernel + initramfs        the whole system: 111 MiB in RAM
+     └─ Ubuntu kernel + initramfs        the whole system: 213 MiB in RAM
          ├─ /etc/rc           loads drivers for the hardware it finds
-         ├─ sbin/llm-net      DHCP on every wired Ethernet interface, also ones plugged in later,
-         │                    and Wi-Fi when llm.conf sets WIFI_SSID
+         ├─ sbin/llm-net      DHCP on every Ethernet and Wi-Fi interface, also ones plugged in
+         │                    later; wpa_supplicant on the Wi-Fi ones
          ├─ sbin/llm-serve    picks the model, sizes the context, runs llama-server and
          │                    restarts it if it stops
-         └─ sbin/llm-status   the screen
+         ├─ sbin/llm-status   the screen
+         └─ sbin/llm-wifi     the Wi-Fi selector
 ```
 
 The image has two partitions: `LLMBOOT` (FAT32, 300 MiB: shim, GRUB, kernel, initramfs, `llm.conf`)
-and `LLMDATA` (ext4, the GGUF files).
+and `LLMDATA` (ext4, the GGUF files). `--remember-wifi` adds `LLMSAVE` (ext4, 16 MiB), the only
+one the stick ever writes to.
 
-The initramfs holds busybox, kmod, llama.cpp and the kernel modules for wired and wireless
-network cards, USB and other storage, keyboards and laptop platform drivers, with the firmware
-files those ask for. There are no GPU drivers; the screen stays on the firmware's framebuffer.
-Wi-Fi needs `wpa_supplicant` on the build host (`wpasupplicant` and `iw`).
+The initramfs holds busybox, kmod, llama.cpp, wpa_supplicant and the kernel modules for wired and
+Wi-Fi network cards, USB and other storage, keyboards and laptop platform drivers, with the
+firmware files those ask for. There are no GPU drivers; the screen stays on the firmware's
+framebuffer.
 
 llama.cpp is built once for every x86-64 instruction-set level, from the baseline to AVX-512, and
 picks the best one the CPU has when the server starts. The weights are read from the stick
@@ -280,14 +337,15 @@ stick/rootfs/         the files of the initramfs that are not copied from the bu
 | | |
 |---|---|
 | Generation on a 32 GB laptop, UD-Q4_K_XL | 11.0 tokens/s over 128 tokens (CPU model not recorded) |
-| Context the stick picked on that laptop | 144,384 tokens |
+| Context the stick picked on that laptop | 144,384 tokens, before Wi-Fi support; that costs about 4,000 |
 | Power-on to ready, UD-Q4_K_XL from a stick that reads 125 MB/s | 220 s |
 | Writing a 37 GB image to that stick (Kingston DataTraveler 70) | 1 hour, at 10 MB/s |
 
 Tested so far: QEMU/KVM guests with 14 to 32 GB, and one 32 GB laptop with a stick that held the
 4-bit model only. The 2-bit model and the choice between the two have run only in VMs. In QEMU
 these network cards got a DHCP lease: e1000e, e1000, igb, virtio-net, vmxnet3, rtl8139 and a USB
-CDC Ethernet adapter. Secure Boot was tested in QEMU with OVMF and Microsoft's keys enrolled.
+CDC Ethernet adapter. Wi-Fi has run only in QEMU, against simulated radios. Secure Boot was tested
+in QEMU with OVMF and Microsoft's keys enrolled.
 
 To measure a machine, run `stick/check.py http://<address>:8080` from another one.
 
@@ -295,11 +353,12 @@ To measure a machine, run `stick/check.py http://<address>:8080` from another on
 
 - **The server is open to the network.** There is no TLS, and no API key unless `API_KEY` is set.
   Use it on a network you trust.
-- **Whoever is at the keyboard is root.** The console shell has no password. The system is in RAM
-  and the stick is read-only, so nothing persists.
+- **Whoever is at the keyboard is root**, and can put the machine into another Wi-Fi network. The
+  console shell has no password. The system is in RAM, so nothing persists but the Wi-Fi networks
+  on a stick built to remember them.
 - **CPU only.** A GPU in the machine is not used.
-- **Network.** Wired Ethernet always. Wi-Fi when `WIFI_SSID` is set and the laptop's chip has a
-  driver and firmware in the image.
+- **Wi-Fi has only run against simulated radios**, see [Wi-Fi](#wi-fi). Wired Ethernet is the
+  tested way.
 - **Secure Boot** works where the firmware trusts Microsoft's third-party UEFI certificate, which
   signs shim. Where it does not, enable that certificate in the firmware setup or turn Secure Boot
   off.
@@ -309,7 +368,9 @@ To measure a machine, run `stick/check.py http://<address>:8080` from another on
 | What you see | What to do |
 |---|---|
 | The browser cannot open the page | Use `http://`, not `https://` |
-| `Address   none yet` | Check the cable, or set `WIFI_SSID` / `WIFI_PSK` / `WIFI_COUNTRY` in `llm.conf`. A USB Ethernet adapter also works |
+| `Address   none yet` | Check the cable, or press W for Wi-Fi |
+| W finds no Wi-Fi card | The stick has no driver or firmware for it: Alt+F2 and Enter, then `dmesg \| grep -i -e firmware -e wlan`. Use a cable or a USB Ethernet adapter |
+| A Wi-Fi network is not joined | Check the passphrase as it appears on the screen; `cat /run/log/wifi.log` has the reason |
 | `State   FAILED: ...` or the server keeps restarting | Alt+F2 and Enter, then `cat /run/log/events` and `tail /run/log/server.log` |
 | It runs out of memory | Build a smaller quantization, or set a smaller `CTX` |
 | It loaded a smaller model than expected | `cat /run/log/events` on the Alt+F2 shell says how much memory was free and what it passed over; `MODEL` in `llm.conf` forces one |

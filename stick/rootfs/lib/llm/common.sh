@@ -11,25 +11,37 @@ ev() {
     return 0
 }
 
-# load_boot_conf: copy llm.conf from the FAT boot partition into RAM once.
+# load_boot_conf: copies llm.conf from the boot partition into RAM, once that partition is
+# there. Whoever reads the copy finds it whole or not at all.
 load_boot_conf() {
     [ -f $STATE/llm.conf ] && return 0
+    _dev=$(findfs LABEL=LLMBOOT 2> /dev/null) || return 1
     mkdir -p /boot
-    if dev=$(findfs LABEL=LLMBOOT 2>/dev/null) && mount -t vfat -o ro "$dev" /boot 2>/dev/null; then
-        tr -d '\r' < /boot/llm.conf > $STATE/llm.conf 2>/dev/null
-        umount /boot
-    fi
+    mount -t vfat -o ro "$_dev" /boot 2> /dev/null || return 1
+    tr -d '\r' < /boot/llm.conf > $STATE/llm.conf.$$ 2> /dev/null && mv $STATE/llm.conf.$$ $STATE/llm.conf
+    umount /boot
+    [ -f $STATE/llm.conf ]
 }
 
-# conf_get KEY: print the last matching value from the global section of llm.conf.
-# Model-specific sections are ignored: Wi-Fi is a machine setting, not a model one.
+# conf_get KEY: the value llm.conf gives KEY for the machine: the last one before the first
+# "[model]" line or after a "[*]" line. Nothing when there is none.
 conf_get() {
-    load_boot_conf
     [ -f $STATE/llm.conf ] || return 0
-    awk -F= -v key="$1" '
-        $0 ~ /^\[/ { in_model = ($0 != "[*]"); next }
-        in_model { next }
-        $1 == key { val = substr($0, length($1) + 2) }
-        END { if (val != "") print val }
-    ' $STATE/llm.conf
+    awk -v key="$1" '
+        /^\[/ { model = ($0 != "[*]"); next }
+        !model && index($0, key "=") == 1 { val = substr($0, length(key) + 2) }
+        END { if (val != "") print val }' $STATE/llm.conf
+}
+
+# wpa IF COMMAND...: asks the wpa_supplicant that /sbin/llm-net keeps on a Wi-Fi interface.
+wpa() {
+    _if=$1
+    shift
+    wpa_cli -p /run/wpa -i "$_if" "$@" 2> /dev/null
+}
+
+# wifi_in IF: the name of the Wi-Fi network the interface is in, nothing when it is in none.
+wifi_in() {
+    wpa "$1" status | awk '/^wpa_state=COMPLETED$/ { joined = 1 } sub(/^ssid=/, "") { name = $0 }
+                           END { if (joined) print name }'
 }

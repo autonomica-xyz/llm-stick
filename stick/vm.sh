@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Boots the stick image in QEMU/KVM the way a laptop would: UEFI firmware, the image on a
-# USB mass-storage device (read-only), one Ethernet card with a DHCP server behind it.
+# USB mass-storage device (read-only unless --writable), one Ethernet card with a DHCP
+# server behind it.
 #
 #   stick/vm.sh [options]
 #
@@ -10,6 +11,9 @@
 #   --nic MODEL      e1000e, e1000, virtio-net-pci, rtl8139, vmxnet3, igb, usb-net  (default e1000e)
 #   --bus BUS        how the image is attached: usb, nvme, sata, virtio             (default usb)
 #   --secure-boot    firmware with Secure Boot enforced (Microsoft keys enrolled)
+#   --writable       let the guest write to the image, as a stick built with --remember-wifi
+#                    does. The image file stays as it is: the writes are dropped when the VM
+#                    stops.
 #   --port N         host port forwarded to the guest's 8080                        (default 18080)
 #   --daemon         run in the background: serial log in work/vm/serial.log, serial console on
 #                    work/vm/serial.sock, QEMU monitor on work/vm/monitor.sock
@@ -22,7 +26,7 @@ set -euo pipefail
 TOP=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 VM=$TOP/work/vm
 IMG=$TOP/out/llm-stick.img
-MEM=32G; SMP=8; NIC=e1000e; BUS=usb; SB=0; PORT=18080; DAEMON=0
+MEM=32G; SMP=8; NIC=e1000e; BUS=usb; SB=0; PORT=18080; DAEMON=0; ACCESS=readonly=on
 
 die() { echo "error: $*" >&2; exit 1; }
 while (( $# )); do
@@ -34,6 +38,7 @@ while (( $# )); do
         --bus)  BUS=$2; shift 2 ;;
         --port) PORT=$2; shift 2 ;;
         --secure-boot) SB=1; shift ;;
+        --writable) ACCESS=snapshot=on; shift ;;
         --daemon) DAEMON=1; shift ;;
         --stop)
             [[ -e $VM/pid ]] && kill "$(cat "$VM/pid")" 2> /dev/null && echo stopped
@@ -58,7 +63,7 @@ else
 fi
 args+=(-drive "if=pflash,format=raw,unit=1,file=$VM/vars.fd"
        -device qemu-xhci,id=xhci
-       -drive "if=none,id=stick,format=raw,readonly=on,file=$IMG")
+       -drive "if=none,id=stick,format=raw,$ACCESS,file=$IMG")
 case $BUS in
     usb)    args+=(-device usb-storage,bus=xhci.0,drive=stick,removable=on) ;;
     nvme)   args+=(-device nvme,drive=stick,serial=llmstick) ;;

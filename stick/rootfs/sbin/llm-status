@@ -3,6 +3,7 @@
 . /lib/llm/common.sh
 
 dmesg -n 1                      # kernel messages stay in dmesg, off this screen
+stty -echo 2> /dev/null         # so do keys
 printf '\033[2J\033[?25l'
 K=$(printf '\033[K')            # clear to end of line
 
@@ -18,10 +19,19 @@ while :; do
         for f in /run/net/*.ip; do
             [ -e "$f" ] || continue
             i=${f##*/}
-            echo " Address   http://$(cat "$f"):$port/   (${i%.ip}; plain http, not https)$K"
+            i=${i%.ip}
+            [ -e /run/net/$i.ssid ] && i="$i, Wi-Fi $(cat /run/net/$i.ssid)"
+            echo " Address   http://$(cat "$f"):$port/   ($i; plain http, not https)$K"
             n=1
         done
-        [ $n = 0 ] && echo " Address   none yet: waiting for DHCP on Ethernet or Wi-Fi$K"
+        if [ $n = 0 ]; then
+            set -- /sys/class/net/*/phy80211
+            if [ -e "$1" ]; then
+                echo " Address   none yet: plug in an Ethernet cable, or press W for Wi-Fi$K"
+            else
+                echo " Address   none yet: waiting for DHCP on a wired Ethernet port$K"
+            fi
+        fi
         if [ -e $STATE/key ]; then
             echo " API       OpenAI-compatible at /v1, chat page at /. Needs the API_KEY from llm.conf$K"
         else
@@ -34,8 +44,23 @@ while :; do
         echo " Events$K"
         tail -n 12 $LOGS/events 2>/dev/null | cut -c1-118 | while read -r l; do echo "   $l$K"; done
         echo "$K"
-        echo " Alt+F2: shell. Ctrl+Alt+Del: reboot. Power button, held: off (nothing is written to the stick).$K"
+        if [ -e /run/net/save ]; then
+            echo " W: Wi-Fi. Alt+F2: shell. Ctrl+Alt+Del: reboot. Power button, held: off.$K"
+        else
+            echo " W: Wi-Fi. Alt+F2: shell. Ctrl+Alt+Del: reboot. Power button, held: off (nothing is written to the stick).$K"
+        fi
         printf '\033[J'
     }
-    sleep 2
+    # Two seconds, or until a key.
+    key=
+    if [ -t 0 ]; then
+        IFS= read -rsn1 -t 2 key
+    else
+        sleep 2
+    fi
+    case "$key" in
+    w|W)
+        /sbin/llm-wifi
+        printf '\033[2J\033[?25l' ;;
+    esac
 done
