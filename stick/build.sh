@@ -129,8 +129,11 @@ elif (( ${#FILES[@]} == 0 )); then
     info "Fetching ${INCLUDES[*]} from $REPO (skipped when already in the Hugging Face cache)"
     hf_args=()
     for p in "${INCLUDES[@]}"; do hf_args+=(--include "$p"); done
+    # The last line is the snapshot directory: bare, or after "path=" or "path: ", depending
+    # on the hf version and on whether it takes its reader for a person.
     snap=$(hf download "$REPO" "${hf_args[@]}" | tail -n 1)
-    snap=${snap#path=}          # newer hf versions print "path=<dir>"
+    snap=${snap#*path=}
+    snap=${snap#*path: }
     for p in "${INCLUDES[@]}"; do
         # shellcheck disable=SC2206   # the pattern is expanded here, inside the snapshot
         FILES+=("$snap"/$p)

@@ -1,0 +1,49 @@
+#!/bin/sh
+# For trying Wi-Fi where there is no card, as in stick/vm.sh: two simulated radios from the
+# kernel's mac80211_hwsim. One is the machine's Wi-Fi card from then on. The other, in a
+# network namespace of its own, is an access point called "Test Net" with the passphrase
+# "correct horse" and a DHCP server. W on the screen, or llm-wifi, then finds that network.
+. /lib/llm/common.sh
+
+SIM=/run/net/sim                # files of the simulation; $SIM itself: pid of the namespace
+
+[ -e $SIM ] && { echo "The simulated network is there already."; exit 0; }
+for d in /sys/class/net/*/phy80211; do
+    [ -e "$d" ] && { echo "This machine has a Wi-Fi card: the simulation is for one without."; exit 1; }
+done
+
+/sbin/modprobe mac80211_hwsim radios=2 || exit 1
+ap=
+n=0
+while [ $n -lt 20 ] && [ -z "$ap" ]; do
+    sleep 0.5
+    n=$((n + 1))
+    set -- /sys/class/net/*/phy80211
+    [ $# = 2 ] && [ -e "$2" ] && ap=${2%/phy80211} && ap=${ap##*/}
+done
+[ -n "$ap" ] || { echo "The simulated radios did not appear."; exit 1; }
+phy=$(cat /sys/class/net/$ap/phy80211/name)
+
+# A process that does nothing holds the namespace; the second radio moves into it.
+setsid unshare -n sh -c "echo \$\$ > $SIM; exec sleep 2147483647" > /dev/null 2>&1 < /dev/null &
+n=0
+while [ $n -lt 20 ] && [ ! -s $SIM ]; do
+    sleep 0.2
+    n=$((n + 1))
+done
+ns=$(cat $SIM)
+iw phy "$phy" set netns "$ns" || exit 1
+
+nsenter -t "$ns" -n sh << EOF
+ip link set lo up
+printf 'network={\n\tssid="Test Net"\n\tmode=2\n\tfrequency=2437\n\tproto=RSN\n\tkey_mgmt=WPA-PSK\n\tpairwise=CCMP\n\tpsk="correct horse"\n}\n' > $SIM.ap
+wpa_supplicant -B -i $ap -c $SIM.ap > /dev/null
+ip addr add 192.168.71.1/24 dev $ap
+printf 'start 192.168.71.10\nend 192.168.71.50\ninterface $ap\nlease_file $SIM.leases\npidfile $SIM.dhcp\n' > $SIM.dhcpd
+: > $SIM.leases
+udhcpd $SIM.dhcpd
+EOF
+
+echo 'A simulated Wi-Fi network is up: "Test Net", passphrase "correct horse".'
+echo "W on the screen, or llm-wifi here, joins it. A request from the access point's side:"
+echo "  nsenter -t $ns -n wget -qO- http://ADDRESS:8080/health"

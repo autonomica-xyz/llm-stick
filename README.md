@@ -164,6 +164,14 @@ sudo mke2fs -t ext4 -L LLMSAVE /dev/sdX3
 Wi-Fi drivers with the firmware files Ubuntu ships for them. A card that needs a driver from
 outside the kernel will not work.
 
+To try it in a VM, which has no Wi-Fi card, make a simulated one in the guest:
+
+```sh
+stick/vm.sh --writable      # this terminal becomes a root shell on the stick
+llm-wifi-sim                # a simulated card, and a network "Test Net", passphrase "correct horse"
+llm-wifi                    # the selector, as W shows it on the screen
+```
+
 ## Which model a machine gets
 
 The default build puts two quantizations of the model on the stick, both from
