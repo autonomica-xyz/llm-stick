@@ -35,6 +35,19 @@ stick is never written to. An image that was built the other way gets the partit
 removed before it is written, on a machine with `sgdisk` and `mke2fs`; elsewhere the app says
 which kind of image it needs.
 
+On Linux the write hands the drive 4 MiB at a time and waits until the drive has taken them,
+so the progress is the drive's, and a slow stick does not fill the machine's memory with
+unwritten data. The image is then read back from the drive itself, not from memory. The app
+asks for an administrator password when it may not open the drive; **Cancel**, or closing the
+app, stops that write too. A drive that `stick/write-usb.sh` or a second copy of the app is
+writing to is refused. This has run with the app's write helper on a slow block device in place
+of a stick, not yet from the app's window onto a real one. The writes on macOS and Windows are
+as they were, and untried.
+
+The Wi-Fi settings, passphrase included, are written into the image file before it goes to the
+drive, and stay in it: do not pass that image on. A dry run saves them to
+`out/dry-run/llm.conf`.
+
 Building a stick image still needs Ubuntu, because `stick/build.sh` copies that machine's
 signed kernel, shim, and GRUB. On macOS and Windows the GUI writes a prepared image.
 
@@ -69,7 +82,8 @@ cd src-tauri && cargo test
 ```
 
 Rust tests cover hardware-profile mapping, country auto-detection, USB parsers with macOS /
-Linux / Windows fixtures, Wi-Fi config generation, and password redaction.
+Linux / Windows fixtures, Wi-Fi config generation, password redaction, and the write: read-back,
+cancelling, and a drive that is in use.
 
 ## Package
 

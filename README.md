@@ -67,8 +67,9 @@ firmware that enforces Secure Boot (`--secure-boot`). With `--writable` the gues
 image as it could to a stick; the image file stays as it is. Each script prints its options with
 `--help`.
 
-`write-usb.sh` erases the drive. It refuses anything that is not a whole USB disk, asks for the
-device name before writing, and reads the whole image back from the drive afterwards.
+`write-usb.sh` erases the drive. It refuses anything that is not a whole USB disk, or that
+another program is writing to, asks for the device name before writing, and reads the whole
+image back from the drive afterwards.
 
 To change only the scripts, the kernel or llama.cpp on a stick that is already written, rebuild
 the boot partition and copy just that. The model is left alone:
