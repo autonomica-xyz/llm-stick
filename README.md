@@ -59,6 +59,8 @@ A desktop GUI for the same flow lives in [`gui/`](gui/README.md): pick the targe
 RAM, optionally enter Wi-Fi, choose a detected USB stick, and write it. Dry-run mode walks
 the wizard without erasing a drive.
 
+To try the whole pipeline in a couple of minutes without downloading 49 GB of weights, build with the 1 MB toy model first (`stick/build.sh --repo ggml-org/models --include 'tinyllamas/stories260K.gguf' --out out/tiny.img`, then `stick/vm.sh --img out/tiny.img --mem 4G`).
+
 `build.sh` builds llama.cpp on first use, packs the initramfs and writes the image.
 `vm.sh` attaches the image as a read-only USB drive behind UEFI firmware, with one Ethernet card
 and a DHCP server, and forwards the guest's port 8080 to `127.0.0.1:18080`. It can also boot a
@@ -304,6 +306,17 @@ MTP=0
 
 `stick/build.sh --set KEY=VALUE` presets a key for all models on an image.
 
+## Hardware compatibility
+
+| Component | Support | Notes |
+|---|---|---|
+| CPU | x86-64 (SSE4.2 through AVX2, AVX-512, AVX-VNNI) | One llama.cpp build ships all CPU variants and picks the best ISA at start |
+| Firmware | UEFI (x86-64), Secure Boot on or off | Uses Canonical's signed shim + GRUB; no legacy BIOS boot |
+| Network | Wired Ethernet, USB Ethernet adapters, and [Wi-Fi](#wi-fi) | Hot-plugged adapters get DHCP automatically. Wi-Fi has run only against simulated radios |
+| GPU | Not used | CPU-only inference; display stays on the firmware framebuffer |
+| RAM | 16 GB+ for the default image (less for smaller GGUFs) | Integrated graphics may reserve ~2 GB from nominal RAM |
+| Storage | USB 3 stick (64 GB for default image) | Read-only unless built with `--remember-wifi`; internal disks are never touched |
+
 ## How it works
 
 ```
@@ -337,6 +350,7 @@ stick/build.sh        builds the image
 stick/vm.sh           boots an image or a written stick in QEMU
 stick/write-usb.sh    writes an image to a USB drive and reads it back
 stick/check.py        tests a running server over the network and reports its speed
+stick/test.py         unit tests for the scripts; no root, QEMU, or model download
 stick/llm.conf        default settings
 stick/rootfs/         the files of the initramfs that are not copied from the build machine
 ```
@@ -385,6 +399,9 @@ To measure a machine, run `stick/check.py http://<address>:8080` from another on
 | It loaded a smaller model than expected | `cat /run/log/events` on the Alt+F2 shell says how much memory was free and what it passed over; `MODEL` in `llm.conf` forces one |
 | The stick is not in the boot menu | Enable USB boot in the firmware setup; see Secure Boot above |
 | Loading takes very long | Use a USB 3 port |
+| A 16 GB laptop gets an 8,192-token context | Integrated graphics often reserve about 2 GB of RAM, leaving about 14 GB. Override `CTX` in `llm.conf`, or build a stick with a smaller model |
+| Editing `llm.conf` from Windows or macOS | Mount the `LLMBOOT` FAT32 partition and edit `llm.conf` directly. CRLF line endings and a missing trailing newline are handled |
+| Checking the scripts without a stick | `python3 stick/test.py` checks shell syntax, `llm.conf` parsing, model sizing, CLI flags, and `check.py` against a local mock server |
 
 ## Licence
 

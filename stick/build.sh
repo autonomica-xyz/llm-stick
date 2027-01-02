@@ -57,17 +57,19 @@ CMDLINE="console=tty0 console=ttyS0,115200n8 loglevel=4 panic=30 usbcore.autosus
 
 die()  { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
+need_arg() { (( $# >= 2 )) || die "$1 requires a value"; }
 
 FILES=()
 SETS=()
 while (( $# )); do
     case "$1" in
-        --repo)   REPO=$2; shift 2 ;;
-        --quant)  INCLUDES+=("$2/*.gguf"); shift 2 ;;
-        --include) INCLUDES+=("$2"); shift 2 ;;
-        --kernel) KVER=$2; shift 2 ;;
-        --out)    IMG=$2; shift 2 ;;
+        --repo)    need_arg "$@"; REPO=$2; shift 2 ;;
+        --quant)   need_arg "$@"; INCLUDES+=("$2/*.gguf"); shift 2 ;;
+        --include) need_arg "$@"; INCLUDES+=("$2"); shift 2 ;;
+        --kernel)  need_arg "$@"; KVER=$2; shift 2 ;;
+        --out)     need_arg "$@"; IMG=$2; shift 2 ;;
         --set)
+            need_arg "$@"
             case ${2%%=*} in
                 CTX|THREADS|PORT|PARALLEL|MTP|API_KEY|MODEL|EXTRA_ARGS|WIFI_SSID|WIFI_PSK|WIFI_COUNTRY) [[ $2 == *=* ]] || die "--set needs KEY=VALUE" ;;
                 *) die "--set: unknown llm.conf key '${2%%=*}'" ;;
@@ -134,10 +136,14 @@ elif (( ${#FILES[@]} == 0 )); then
     snap=$(hf download "$REPO" "${hf_args[@]}" | tail -n 1)
     snap=${snap#*path=}
     snap=${snap#*path: }
+    shopt -s nullglob
     for p in "${INCLUDES[@]}"; do
         # shellcheck disable=SC2206   # the pattern is expanded here, inside the snapshot
-        FILES+=("$snap"/$p)
+        matched=("$snap"/$p)
+        (( ${#matched[@]} )) || die "no files matched '$p' in $REPO"
+        FILES+=("${matched[@]}")
     done
+    shopt -u nullglob
 fi
 data_bytes=0
 declare -A PLACED=()            # a file's real path -> its name in the image
@@ -147,12 +153,14 @@ for f in "${FILES[@]}"; do
     real=$(readlink -f "$f")
     dst=$WORK/data/$(basename "$f")
     if [[ -n ${PLACED[$real]:-} ]]; then
+        [[ ${PLACED[$real]} == "$dst" ]] && continue
         # The same file under a second name, as the n-gram table that the quants of Qwen4
         # share: a hard link, so the image holds it once.
         ln "${PLACED[$real]}" "$dst"
         info "Model file $(basename "$f") (the same file as $(basename "${PLACED[$real]}"), stored once)"
         continue
     fi
+    [[ ! -e $dst ]] || die "two different model files share the name '$(basename "$f")'"
     ln "$real" "$dst" 2> /dev/null || cp --reflink=auto "$real" "$dst"
     PLACED[$real]=$dst
     data_bytes=$(( data_bytes + $(stat -c %s "$real") ))

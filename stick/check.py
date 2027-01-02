@@ -22,6 +22,8 @@ def main():
     ap.add_argument("--tokens", type=int, default=256, help="tokens to generate in the speed test")
     args = ap.parse_args()
     base = args.url.rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        ap.error(f"URL must start with http:// or https:// (got {args.url!r})")
     headers = {"Content-Type": "application/json"}
     if args.key:
         headers["Authorization"] = "Bearer " + args.key
@@ -41,7 +43,10 @@ def main():
             print(f"FAIL  {name}: {e}")
 
     def health():
-        return json.load(call("/health", timeout=10))["status"]
+        status = json.load(call("/health", timeout=10))["status"]
+        if status != "ok":
+            raise ValueError(f"unexpected health status {status!r}")
+        return status
 
     def models():
         return ", ".join(m["id"] for m in json.load(call("/v1/models", timeout=10))["data"])
@@ -56,7 +61,7 @@ def main():
         return repr(text)
 
     def stream():
-        t0 = time.time()
+        t0 = time.monotonic()
         first = None
         n = 0
         with call("/v1/chat/completions", {
@@ -67,20 +72,27 @@ def main():
                     continue
                 if json.loads(line[6:])["choices"][0]["delta"].get("content"):
                     n += 1
-                    first = first or time.time() - t0
+                    if first is None:
+                        first = time.monotonic() - t0
         if n < 5:
             raise ValueError(f"only {n} content chunks")
         return f"{n} chunks, first after {first:.2f} s"
 
     def speed():
+        t0 = time.monotonic()
         r = json.load(call("/v1/chat/completions", {
             "messages": [{"role": "user", "content": PROMPT}],
             "max_tokens": args.tokens, "temperature": 0, "reasoning_effort": "off"}))
+        elapsed = max(time.monotonic() - t0, 1e-6)
         t = r.get("timings")
-        if not t:  # not llama-server: fall back to wall-clock
-            raise ValueError("no timings in the reply")
-        return (f"prompt {t['prompt_n']} tokens at {t['prompt_per_second']:.1f} tok/s, "
-                f"generation {t['predicted_n']} tokens at {t['predicted_per_second']:.1f} tok/s")
+        if t and "prompt_per_second" in t and "predicted_per_second" in t:
+            return (f"prompt {t['prompt_n']} tokens at {t['prompt_per_second']:.1f} tok/s, "
+                    f"generation {t['predicted_n']} tokens at {t['predicted_per_second']:.1f} tok/s")
+        usage = r.get("usage") or {}
+        comp = usage.get("completion_tokens")
+        if comp:
+            return f"generation {comp} tokens in {elapsed:.2f} s ({comp / elapsed:.1f} tok/s wall-clock)"
+        return f"completed in {elapsed:.2f} s (no timings or token usage in reply)"
 
     check("GET /health", health)
     check("GET /v1/models", models)

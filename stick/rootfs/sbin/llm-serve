@@ -1,7 +1,7 @@
 #!/bin/sh
 # Picks the model on the stick that suits this machine and runs llama-server on it.
 # busybox init restarts this script when it exits.
-. /lib/llm/common.sh
+[ "${LLM_SERVE_LIB_ONLY:-}" = 1 ] || . /lib/llm/common.sh
 
 state() { echo "$*" > $STATE/serve; }
 die() { state "FAILED: $*"; ev "error: $*"; sleep 15; exit 1; }
@@ -17,26 +17,24 @@ wait_label() {
     return 1
 }
 
-# ---- the model partition -------------------------------------------------------------
-if ! grep -q ' /models ' /proc/mounts; then
-    state "waiting for the model partition"
-    dev=$(wait_label LLMDATA 90) || die "no partition labelled LLMDATA (the stick was not found)"
-    mount -t ext4 -o ro,noload "$dev" /models || die "cannot mount $dev"
-fi
-
-# ---- settings: llm.conf on the boot partition ----------------------------------------
-wait_label LLMBOOT 5 > /dev/null
-load_boot_conf
-
 # conf NAME [warn]: the settings for the model called NAME. A line "[pattern]" in llm.conf
 # starts settings for the models whose name matches the pattern; the lines before the first
 # one are for every model. With an empty NAME only those and "[*]" apply.
+trim() {
+    _t=$1
+    _t=${_t#"${_t%%[![:space:]]*}"}
+    _t=${_t%"${_t##*[![:space:]]}"}
+    printf '%s' "$_t"
+}
+
 conf() {
-    CTX= THREADS= PORT=8080 PARALLEL=1 MTP= API_KEY= MODEL= EXTRA_ARGS=
-    [ -f $STATE/llm.conf ] || return 0
+    CTX='' THREADS='' PORT=8080 PARALLEL=1 MTP='' API_KEY='' MODEL='' EXTRA_ARGS=''
+    [ -f "$STATE/llm.conf" ] || return 0
     mine=1
-    while IFS='=' read -r k v; do
+    while IFS='=' read -r k v || [ -n "$k" ] || [ -n "$v" ]; do
+        k=$(trim "$k")
         case "$k" in
+        ''|'#'*) continue ;;
         "["*"]")
             k=${k#[}; k=${k%]}
             mine=0
@@ -45,17 +43,27 @@ conf() {
             continue ;;
         esac
         [ $mine = 1 ] || continue
-        v=${v#\"}; v=${v%\"}
         case "$k" in
         CTX|THREADS|PORT|PARALLEL|MTP)
+            v=$(trim "$v")
+            v=${v#\"}; v=${v%\"}
             case "$v" in
             '') ;;
             *[!0-9]*) [ -n "$2" ] && ev "llm.conf: $k=$v is not a number, ignored" ;;
-            *) eval "$k=\$v" ;;
+            *)
+                if [ "$k" = PORT ] && { [ "$v" -lt 1 ] || [ "$v" -gt 65535 ]; }; then
+                    [ -n "$2" ] && ev "llm.conf: $k=$v out of range 1..65535, ignored"
+                elif [ "$k" != MTP ] && [ "$v" -lt 1 ]; then
+                    [ -n "$2" ] && ev "llm.conf: $k=$v must be >= 1, ignored"
+                else
+                    eval "$k=\$v"
+                fi ;;
             esac ;;
-        API_KEY|MODEL|EXTRA_ARGS) eval "$k=\$v" ;;
+        API_KEY|MODEL|EXTRA_ARGS)
+            v=${v#\"}; v=${v%\"}
+            eval "$k=\$v" ;;
         esac
-    done < $STATE/llm.conf
+    done < "$STATE/llm.conf"
 }
 
 # weigh FILE: size = the bytes of the model that are held in RAM, lazy = the bytes that stay
@@ -142,6 +150,19 @@ fits() {
     fi
 }
 
+[ "${LLM_SERVE_LIB_ONLY:-}" = 1 ] && return 0
+
+# ---- the model partition -------------------------------------------------------------
+if ! grep -q ' /models ' /proc/mounts; then
+    state "waiting for the model partition"
+    dev=$(wait_label LLMDATA 90) || die "no partition labelled LLMDATA (the stick was not found)"
+    mount -t ext4 -o ro,noload "$dev" /models || die "cannot mount $dev"
+fi
+
+# ---- settings: llm.conf on the boot partition ----------------------------------------
+wait_label LLMBOOT 5 > /dev/null
+load_boot_conf
+
 # ---- which model ---------------------------------------------------------------------
 # With several models on the stick: the largest that fits this machine's memory. When none
 # does, the smallest. MODEL in llm.conf names one outright.
@@ -179,7 +200,8 @@ conf "$name" warn               # once more, to report what is wrong in llm.conf
 [ -z "$MTP" ] && MTP=$mtp_auto
 echo "$name${over:+   (too little memory for $over)}" > $STATE/model
 echo "$PORT" > $STATE/port
-[ -n "$API_KEY" ] && : > $STATE/key
+rm -f "$STATE/key"
+[ -n "$API_KEY" ] && : > "$STATE/key"
 
 # ---- context -------------------------------------------------------------------------
 # As large as the memory allows, at least 8192 tokens.
@@ -223,7 +245,7 @@ srv=$!
 # The log lives in RAM: keep the last megabyte of it.
 (
     while sleep 60; do
-        [ "$(stat -c %s $log)" -gt 8388608 ] && { tail -c 1048576 $log > $log.1; : > $log; }
+        [ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -gt 8388608 ] && { tail -c 1048576 "$log" > "$log.1"; : > "$log"; }
     done
 ) &
 trim=$!
@@ -236,7 +258,11 @@ until wget -q -O /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; do
         die "llama-server stopped while loading (log: $log)"
     fi
     rd=$(awk '/^read_bytes/{print $2}' /proc/$srv/io 2>/dev/null)
-    pct=$(( ${rd:-0} * 100 / size ))
+    if [ "${size:-0}" -gt 0 ]; then
+        pct=$(( ${rd:-0} * 100 / size ))
+    else
+        pct=100
+    fi
     if [ $pct -ge 100 ]; then
         state "model loaded, starting the server"
     else

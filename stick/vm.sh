@@ -29,14 +29,15 @@ IMG=$TOP/out/llm-stick.img
 MEM=32G; SMP=8; NIC=e1000e; BUS=usb; SB=0; PORT=18080; DAEMON=0; ACCESS=readonly=on
 
 die() { echo "error: $*" >&2; exit 1; }
+need_arg() { (( $# >= 2 )) || die "$1 requires a value"; }
 while (( $# )); do
     case "$1" in
-        --img)  IMG=$2; shift 2 ;;
-        --mem)  MEM=$2; shift 2 ;;
-        --smp)  SMP=$2; shift 2 ;;
-        --nic)  NIC=$2; shift 2 ;;
-        --bus)  BUS=$2; shift 2 ;;
-        --port) PORT=$2; shift 2 ;;
+        --img)  need_arg "$@"; IMG=$2; shift 2 ;;
+        --mem)  need_arg "$@"; MEM=$2; shift 2 ;;
+        --smp)  need_arg "$@"; SMP=$2; shift 2 ;;
+        --nic)  need_arg "$@"; NIC=$2; shift 2 ;;
+        --bus)  need_arg "$@"; BUS=$2; shift 2 ;;
+        --port) need_arg "$@"; PORT=$2; shift 2 ;;
         --secure-boot) SB=1; shift ;;
         --writable) ACCESS=snapshot=on; shift ;;
         --daemon) DAEMON=1; shift ;;
