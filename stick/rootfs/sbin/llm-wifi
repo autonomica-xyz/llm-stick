@@ -1,0 +1,235 @@
+#!/bin/sh
+# The Wi-Fi selector: W on the screen, or "llm-wifi" in a shell. Lists the networks in range
+# and joins the one that is picked; /sbin/llm-net then gets the address. A network stays
+# known until power-off, and beyond it on a stick built with a partition for that
+# (stick/build.sh --remember-wifi), where its passphrase is then stored as plain text.
+. /lib/llm/common.sh
+
+TAB=$(printf '\t')
+ESC=$(printf '\033')
+LIST=/run/net/wifi.list         # the networks in range, strongest first: dBm, flags, name
+PER=9                           # networks on a page: one key each
+
+IF=
+for d in /sys/class/net/*/phy80211; do
+    [ -e "$d" ] || continue
+    IF=${d%/phy80211}
+    IF=${IF##*/}
+    break
+done
+
+w() { wpa "$IF" "$@"; }
+title() { printf '\033[2J\033[H llm-stick: Wi-Fi\n\n'; }
+
+# key: one key into $k. Nobody there for five minutes, or no keyboard: as if it were Q.
+key() {
+    k=
+    IFS= read -rsn1 -t 300 k || k=q
+}
+
+# told TEXT: something that has to be seen before the screen changes.
+told() {
+    printf '\n %s\n\n Any key goes on.\n' "$1"
+    key
+}
+
+# ask TEXT HINT: a line from the keyboard into $line, shown while it is typed.
+ask() {
+    printf '\n %s\n %s\n\n > \033[?25h' "$1" "$2"
+    stty echo 2> /dev/null
+    line=
+    IFS= read -r line
+    stty -echo 2> /dev/null
+    printf '\033[?25l'
+}
+
+# kind FLAGS: what it takes to join a network that a scan lists with FLAGS.
+kind() {
+    case "$1" in
+    *PSK*|*SAE*) echo passphrase ;;
+    *WPA*|*RSN*|*WEP*|*EAP*) echo "not supported" ;;        # company logins, WEP
+    *) echo open ;;
+    esac
+}
+
+# scan: fills LIST. wpa_supplicant lists a scan as radio work until the card is through
+# with it, which takes a few seconds, more while the card is also holding a connection.
+scan() {
+    title
+    echo " Looking for networks ..."
+    w bss_flush 0 > /dev/null
+    w scan > /dev/null
+    n=0
+    while sleep 0.5 && [ $n -lt 80 ] && w radio_work show | grep -q '^scan@'; do
+        n=$((n + 1))
+    done
+    # One line per name, with its strongest signal. Networks that hide their name have none.
+    w scan_results | awk -F'\t' '
+        NR > 1 && $5 != "" && $5 !~ /^(\\x00)+$/ {
+            if (!($5 in dbm) || $3 + 0 > dbm[$5]) { dbm[$5] = $3 + 0; flags[$5] = $4 }
+        }
+        END { for (s in dbm) print dbm[s] "\t" flags[s] "\t" s }' |
+        sort -t "$TAB" -k 1,1nr > $LIST
+    page=0
+}
+
+show() {
+    title
+    cur=$(wifi_in "$IF")
+    if [ -n "$cur" ]; then
+        echo " This machine is in the network $cur."
+    else
+        echo " This machine is in no Wi-Fi network."
+    fi
+    if [ -e /run/net/save ]; then
+        echo " Networks it joins are remembered on the stick, their passphrases as plain text."
+    else
+        echo " Networks it joins are forgotten when it is switched off."
+    fi
+    echo
+    total=$(wc -l < $LIST)
+    [ "$total" = 0 ] && echo "   No networks found. On a laptop with a Wi-Fi switch or key, that has to be on."
+    n=0
+    tail -n +$((page * PER + 1)) $LIST | head -n $PER | while IFS=$TAB read -r dbm flags ssid; do
+        n=$((n + 1))
+        bars='#   '
+        [ "$dbm" -ge -80 ] && bars='##  '
+        [ "$dbm" -ge -70 ] && bars='### '
+        [ "$dbm" -ge -60 ] && bars='####'
+        printf '   %d  %-32s  %s  %s\n' $n "$ssid" "$bars" "$(kind "$flags")"
+    done
+    echo
+    printf ' 1-%d: join.  R: look again.' $PER
+    [ "$total" -gt $PER ] && printf '  N: next of %d.' "$total"
+    printf '  H: a network that hides its name.'
+    [ -n "$cur" ] && printf '  L: leave and forget %s.' "$cur"
+    printf '  Q: back.\n'
+}
+
+# keep: has wpa_supplicant write down the networks it knows, and puts that on the stick
+# when the stick has a partition for it. Atomic there: the old list or the new one.
+keep() {
+    w save_config > /dev/null
+    [ -e /run/net/save ] || return 0
+    mkdir -p /run/save
+    if mount -t ext4 -o rw,sync "$(cat /run/net/save)" /run/save 2> /dev/null &&
+        cp /run/net/wifi.conf /run/save/wifi.new && chmod 600 /run/save/wifi.new &&
+        mv /run/save/wifi.new /run/save/wifi.conf; then
+        umount /run/save
+        return 0
+    fi
+    umount /run/save 2> /dev/null
+    told "Could not write to the stick (is it write-protected?): this holds until power-off only."
+}
+
+# join SSID NAME FLAGS: SSID the way wpa_supplicant takes one, P"..." or "...", and FLAGS
+# as the scan gave them, empty for a network that hides its name. True when the machine is in.
+join() {
+    pass=
+    case "$3" in
+    *PSK*|*SAE*)
+        ask "Passphrase of $2. Enter alone goes back." \
+            "It is shown as you type. The keyboard is read as a US one: check what appears."
+        [ -n "$line" ] || return 1
+        pass=$line ;;
+    "")
+        ask "Its passphrase. Enter alone: it has none." \
+            "It is shown as you type. The keyboard is read as a US one: check what appears."
+        pass=$line ;;
+    esac
+
+    id=$(w add_network)
+    w set_network "$id" ssid "$1" > /dev/null
+    [ -n "$3" ] || w set_network "$id" scan_ssid 1 > /dev/null
+    if [ -n "$pass" ]; then
+        if [ "$(w set_network "$id" psk "\"$pass\"")" != OK ]; then
+            w remove_network "$id" > /dev/null
+            told "A passphrase has 8 to 63 characters."
+            return 1
+        fi
+        # WPA2, and WPA3 where both the network and the card have it.
+        w set_network "$id" key_mgmt "WPA-PSK WPA-PSK-SHA256 SAE" > /dev/null
+        w set_network "$id" ieee80211w 1 > /dev/null
+    else
+        w set_network "$id" key_mgmt NONE > /dev/null
+    fi
+
+    printf '\n Joining %s ...\n' "$2"
+    w select_network "$id" > /dev/null          # this one only, for now
+    n=0
+    while [ $n -lt 60 ]; do
+        sleep 0.5
+        w status | awk -F= -v id="$id" '
+            $1 == "id" { i = $2 } $1 == "wpa_state" { s = $2 }
+            END { exit !(s == "COMPLETED" && i == id) }' && break
+        # wpa_supplicant gives up on a network for a while: the passphrase, mostly.
+        w list_networks | grep -q "^$id$TAB.*TEMP-DISABLED" && n=60
+        n=$((n + 1))
+    done
+    if [ $n -ge 60 ]; then
+        w remove_network "$id" > /dev/null
+        w enable_network all > /dev/null
+        if [ -n "$pass" ]; then
+            told "Could not join $2. Is the passphrase right?"
+        else
+            told "Could not join $2."
+        fi
+        return 1
+    fi
+    # What was known under this name before gives way; the other networks stay candidates.
+    for old in $(w list_networks | S=$2 awk -F'\t' -v id="$id" 'NR > 1 && $2 == ENVIRON["S"] && $1 != id {print $1}'); do
+        w remove_network "$old" > /dev/null
+    done
+    w enable_network all > /dev/null
+    keep
+    printf '\n In %s. The address comes up on the screen in a moment.\n' "$2"
+    sleep 2
+}
+
+# pick N: the Nth network on the page.
+pick() {
+    IFS=$TAB read -r dbm flags ssid << EOF
+$(sed -n "$((page * PER + $1))p" $LIST)
+EOF
+    [ -n "$ssid" ] || return 1
+    if [ "$(kind "$flags")" = "not supported" ]; then
+        told "$ssid wants a kind of login that the stick does not do."
+        return 1
+    fi
+    join "P\"$ssid\"" "$ssid" "$flags"
+}
+
+# ---- the screen ----------------------------------------------------------------------
+saved=$(stty -g 2> /dev/null)
+trap 'stty "$saved" 2> /dev/null; printf "\033[?25h"' EXIT
+stty -echo 2> /dev/null
+printf '\033[?25l'
+
+if [ -z "$IF" ]; then
+    title
+    told "This machine has no Wi-Fi card that the stick has a driver for."
+    exit 0
+fi
+if [ "$(w ping)" != PONG ]; then
+    title
+    told "The Wi-Fi card is still starting. Try again in a moment."
+    exit 0
+fi
+
+scan
+while :; do
+    show
+    key
+    case "$k" in
+    [1-9]) pick "$k" && break ;;
+    r|R) scan ;;
+    n|N) page=$((page + 1)); [ $((page * PER)) -ge "$total" ] && page=0 ;;
+    h|H)
+        ask "Name of the network. Enter alone goes back." "Capitals and spaces count."
+        [ -n "$line" ] && join "\"$line\"" "$line" "" && break ;;
+    l|L)
+        id=$(w status | sed -n 's/^id=//p')
+        [ -n "$cur" ] && [ -n "$id" ] && { w remove_network "$id" > /dev/null; keep; } ;;
+    q|Q|"$ESC") break ;;
+    esac
+done

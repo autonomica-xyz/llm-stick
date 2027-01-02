@@ -19,8 +19,10 @@ bound|renew)
         ev "net: $interface has $ip/${mask:-24} (DHCP server ${serverid:-unknown}, lease ${lease:-?} s)"
     fi
     if [ -n "$router" ]; then
+        metric=100
+        [ -e "/sys/class/net/$interface/phy80211" ] && metric=1100       # a cable goes first
         ip route replace default via "${router%% *}" dev "$interface" \
-            metric $((100 + $(cat "/sys/class/net/$interface/ifindex")))
+            metric $((metric + $(cat "/sys/class/net/$interface/ifindex")))
     fi
     for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
     ;;

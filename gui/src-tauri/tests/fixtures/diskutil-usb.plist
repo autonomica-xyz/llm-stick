@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>DeviceIdentifier</key>
+	<string>disk4</string>
+	<key>Internal</key>
+	<false/>
+	<key>WholeDisk</key>
+	<true/>
+	<key>Removable</key>
+	<true/>
+	<key>Ejectable</key>
+	<true/>
+	<key>BusProtocol</key>
+	<string>USB</string>
+	<key>TotalSize</key>
+	<integer>64023257088</integer>
+	<key>MediaName</key>
+	<string>DataTraveler 3.0</string>
+	<key>DeviceVendor</key>
+	<string>Kingston</string>
+	<key>MountPoint</key>
+	<string></string>
+</dict>
+</plist>

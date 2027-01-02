@@ -39,17 +39,29 @@ while read -r part; do
 done < <(lsblk -rno NAME "$DEV" | tail -n +2)
 [[ -z $(lsblk -rno MOUNTPOINTS "$DEV" | tr -d '\n') ]] || die "$DEV still has mounted filesystems"
 
+# One writer at a time: the lock on the device node, which udev and the llm-stick GUI take as
+# well, held from the first block to the last check. udev holds it for a moment whenever it
+# looks at the drive, hence the wait.
+#
 # dsync: every block is on the drive before the next one starts, so the progress line shows
 # what the drive has taken. "direct" alone is not enough: the dd of uutils coreutils switches
 # it off around each write, counts blocks as copied while they are still in RAM, and then
 # sits silent in the final flush.
-sudo dd if="$IMG" of="$DEV" bs=4M oflag=direct,dsync conv=fsync status=progress
-sync
-echo "Verifying"
-sudo blockdev --flushbufs "$DEV"       # drop the cached copy: the comparison must read the drive
-sudo cmp -n "$img_size" "$IMG" "$DEV" || die "$DEV does not match the image after writing"
-# After the comparison: moving the backup partition table to the end of the drive also
-# rewrites the header in sector 1.
-sudo sgdisk -e "$DEV" > /dev/null
-sync
+#
+# flushbufs drops the cached copy: the comparison must read the drive. sgdisk comes after the
+# comparison: moving the backup partition table to the end of the drive also rewrites the
+# header in sector 1.
+sudo flock -w 5 -E 75 "$DEV" bash -euc '
+    dd if="$1" of="$2" bs=4M oflag=direct,dsync conv=fsync status=progress
+    sync
+    echo "Verifying"
+    blockdev --flushbufs "$2"
+    cmp -n "$3" "$1" "$2" || { echo "error: $2 does not match the image after writing" >&2; exit 1; }
+    sgdisk -e "$2" > /dev/null
+    sync
+' write-usb "$IMG" "$DEV" "$img_size" || {
+    status=$?
+    (( status != 75 )) || die "another program is writing to $DEV"
+    exit "$status"
+}
 echo "Done: $DEV was read back and matches the image. It can be unplugged."

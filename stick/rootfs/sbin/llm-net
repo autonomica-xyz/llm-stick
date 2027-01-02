@@ -1,22 +1,121 @@
 #!/bin/sh
-# Keeps a DHCP client on every wired Ethernet interface, including ones plugged in later
-# (USB adapters, docks). Wi-Fi is not supported.
+# Keeps a DHCP client on every Ethernet interface, wired or Wi-Fi, including ones plugged in
+# later (USB adapters, docks). A Wi-Fi interface also gets wpa_supplicant, which joins the
+# network that llm.conf names and the ones picked with /sbin/llm-wifi. A passphrase never
+# goes to the event log.
 . /lib/llm/common.sh
 
+CONF=/run/net/wifi.conf         # the Wi-Fi networks wpa_supplicant knows
+HEAD='ctrl_interface=/run/wpa
+update_config=1'
+
+# stored: once the stick's partitions are there, starts CONF with the networks to join
+# unasked: the ones saved on a stick that was built with a partition for them
+# (stick/build.sh --remember-wifi), and the one llm.conf names. That one is marked: a copy
+# of it among the saved ones, from an earlier boot, gives way to what llm.conf says now.
+stored() {
+    findfs LABEL=LLMBOOT > /dev/null 2>&1 || return
+    load_boot_conf
+    ssid=$(conf_get WIFI_SSID)
+    psk=$(conf_get WIFI_PSK)
+    country=$(conf_get WIFI_COUNTRY)
+    case "$country" in [A-Za-z][A-Za-z]) ;; *) country= ;; esac
+
+    mkdir -p /run/save
+    if dev=$(findfs LABEL=LLMSAVE 2> /dev/null); then
+        echo "$dev" > /run/net/save
+        # noload: reading works on a write-protected stick too.
+        mount -t ext4 -o ro,noload "$dev" /run/save 2> /dev/null
+    fi
+    (
+        umask 077
+        {
+            echo "$HEAD"
+            [ -n "$country" ] && echo "country=$country"
+            # What wpa_supplicant wrote down: network={ ... } blocks, a tab before each field.
+            [ -f /run/save/wifi.conf ] && awk '
+                /^network=\{/ { block = ""; inside = 1; marked = 0 }
+                inside { block = block $0 "\n"; if ($0 == "\tid_str=\"llm.conf\"") marked = 1 }
+                inside && /^\}/ { if (!marked) printf "%s", block; inside = 0 }' /run/save/wifi.conf
+            if [ -n "$ssid" ]; then
+                # A quoted value runs to the last quote on its line: nothing needs escaping.
+                printf 'network={\n\tssid="%s"\n\tscan_ssid=1\n\tid_str="llm.conf"\n' "$ssid"
+                if [ -n "$psk" ]; then
+                    printf '\tpsk="%s"\n\tkey_mgmt=WPA-PSK WPA-PSK-SHA256 SAE\n\tieee80211w=1\n' "$psk"
+                else
+                    printf '\tkey_mgmt=NONE\n'
+                fi
+                echo "}"
+            fi
+        } > $CONF.new
+    )
+    umount /run/save 2> /dev/null
+    mv $CONF.new $CONF
+    [ -n "$ssid" ] && ev "net: llm.conf names the Wi-Fi network $ssid"
+}
+
+# wifi IF PID: keeps wpa_supplicant on a Wi-Fi interface, and has the interface's DHCP
+# client PID follow it into and out of networks.
+wifi() {
+    w=$(cat /run/net/$1.wpa 2>/dev/null)
+    if [ -z "$w" ] || ! kill -0 "$w" 2>/dev/null; then
+        # A radio that the system before this one switched off in software.
+        for r in /sys/class/rfkill/*; do
+            [ "$(cat "$r/type" 2>/dev/null)" = wlan ] && echo 0 > "$r/soft"
+        done 2>/dev/null
+        if ! wpa_supplicant -B -i "$1" -D nl80211 -c $CONF -P /run/net/$1.wpa \
+                -f $LOGS/wifi.log > /dev/null 2>&1; then
+            # With networks in CONF, those are the likely reason (a name over 32 characters,
+            # a passphrase not of 8 to 63): the next try is without them.
+            grep -q '^network=' $CONF || return
+            ev "net: the Wi-Fi networks from llm.conf and the stick cannot be used, going on without them"
+            echo "$HEAD" > $CONF
+            return
+        fi
+        # A server has to hear a request when it comes, not when the card next wakes up.
+        iw dev "$1" set power_save off 2>/dev/null
+    fi
+
+    now=$(wifi_in "$1")
+    was=$(cat /run/net/$1.ssid 2>/dev/null)
+    [ "$now" = "$was" ] && return
+    if [ -n "$now" ]; then
+        printf '%s\n' "$now" > /run/net/$1.ssid
+        ev "net: $1 joined the Wi-Fi network $now"
+        # Give back the address of the network before, ask this one.
+        [ -n "$2" ] && kill -USR2 "$2" 2>/dev/null && kill -USR1 "$2" 2>/dev/null
+    else
+        rm -f /run/net/$1.ssid
+        ev "net: $1 left the Wi-Fi network $was"
+        [ -n "$2" ] && kill -USR2 "$2" 2>/dev/null
+    fi
+}
+
 while :; do
+    [ -e $CONF ] || stored
     for d in /sys/class/net/*; do
         i=${d##*/}
         [ "$(cat "$d/type" 2>/dev/null)" = 1 ] || continue           # Ethernet framing: skips lo and tunnels
-        [ -e "$d/wireless" ] || [ -e "$d/phy80211" ] && continue
+        radio=
+        [ -e "$d/phy80211" ] && radio=1
+        [ -n "$radio" ] && [ ! -e $CONF ] && continue                # Wi-Fi waits for what is stored
 
         # An empty pid must never reach kill: "kill 0" signals this script's own process group.
         pid=$(cat /run/net/$i.pid 2>/dev/null)
         if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
             drv=$(readlink "$d/device/driver" 2>/dev/null)
-            ev "net: $i found (${drv##*/}), asking for an address by DHCP"
-            ip link set "$i" up
+            if [ -n "$radio" ]; then
+                ev "net: $i found (${drv##*/}), a Wi-Fi card: W on the screen picks a network"
+            else
+                ev "net: $i found (${drv##*/}), asking for an address by DHCP"
+                ip link set "$i" up
+            fi
             udhcpc -f -i "$i" -p /run/net/$i.pid -s /etc/udhcpc.script \
                 -x "hostname:$(hostname)" -t 4 -T 2 -A 3 > /dev/null 2>&1 &
+        fi
+        if [ -n "$radio" ]; then
+            wifi "$i" "$pid"
+            continue
         fi
 
         # A cable that is plugged in again: ask now instead of when the old lease is due.
@@ -38,10 +137,15 @@ while :; do
         [ -e "$p" ] || continue
         i=${p##*/}; i=${i%.pid}
         [ -e "/sys/class/net/$i" ] && continue
-        pid=$(cat "$p")
-        [ -n "$pid" ] && kill "$pid" 2>/dev/null
-        rm -f /run/net/$i.pid /run/net/$i.ip /run/net/$i.carrier
+        for f in "$p" /run/net/$i.wpa; do
+            pid=$(cat "$f" 2>/dev/null)
+            [ -n "$pid" ] && kill "$pid" 2>/dev/null
+        done
+        rm -f /run/net/$i.pid /run/net/$i.ip /run/net/$i.carrier /run/net/$i.wpa /run/net/$i.ssid
         ev "net: $i removed"
     done
+
+    # The log lives in RAM.
+    [ "$(stat -c %s $LOGS/wifi.log 2>/dev/null || echo 0)" -gt 1048576 ] && : > $LOGS/wifi.log
     sleep 2
 done

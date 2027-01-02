@@ -160,10 +160,8 @@ if ! grep -q ' /models ' /proc/mounts; then
 fi
 
 # ---- settings: llm.conf on the boot partition ----------------------------------------
-if dev=$(wait_label LLMBOOT 5) && mount -t vfat -o ro "$dev" /boot 2>/dev/null; then
-    tr -d '\r' < /boot/llm.conf > $STATE/llm.conf 2>/dev/null
-    umount /boot
-fi
+wait_label LLMBOOT 5 > /dev/null
+load_boot_conf
 
 # ---- which model ---------------------------------------------------------------------
 # With several models on the stick: the largest that fits this machine's memory. When none

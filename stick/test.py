@@ -50,6 +50,8 @@ class TestShellSyntax(unittest.TestCase):
             ROOTFS / "sbin/llm-serial",
             ROOTFS / "sbin/llm-serve",
             ROOTFS / "sbin/llm-status",
+            ROOTFS / "sbin/llm-wifi",
+            ROOTFS / "sbin/llm-wifi-sim",
         ]
         for p in scripts:
             r = subprocess.run(["sh", "-n", str(p)], capture_output=True, text=True)
@@ -84,6 +86,37 @@ class TestCliFlags(unittest.TestCase):
         r = subprocess.run(["bash", str(STICK / "build.sh"), "--set", "PORT"], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("KEY=VALUE", r.stderr)
+
+    def test_build_accepts_wifi_set_keys(self):
+        r = subprocess.run(
+            ["bash", str(STICK / "build.sh"), "--set", "WIFI_SSID=Studio", "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("unknown llm.conf key", r.stderr)
+
+    def test_gui_build_flags_are_accepted(self):
+        # The desktop GUI calls stick/build.sh with these flags and always supplies values.
+        r = subprocess.run(
+            [
+                "bash",
+                str(STICK / "build.sh"),
+                "--out",
+                "out/tiny.img",
+                "--repo",
+                "ggml-org/models",
+                "--include",
+                "tinyllamas/stories260K.gguf",
+                "--remember-wifi",
+                "--help",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("requires a value", r.stderr)
+        self.assertNotIn("unknown option", r.stderr)
 
     def test_write_usb_rejects_missing_image_and_non_block_dev(self):
         with tempfile.TemporaryDirectory() as td:
@@ -147,6 +180,18 @@ class TestLlmServeFunctions(unittest.TestCase):
         self.assertEqual(out_q4["MTP"], "")
         self.assertEqual(out_q4["EXTRA_ARGS"], "")
         self.assertEqual(out_q4["PARALLEL"], "2")
+
+    def test_conf_ignores_wifi_keys_written_by_the_gui(self):
+        raw = (
+            b"PORT=8080\n"
+            b"[*]\n"
+            b"WIFI_SSID=Studio\n"
+            b"WIFI_PSK=s3cretpass\n"
+            b"WIFI_COUNTRY=DE\n"
+        )
+        out, events = self._eval_conf(raw, "any-model", warn=True)
+        self.assertEqual(out["PORT"], "8080")
+        self.assertEqual(events, [])
 
     def test_conf_numeric_validation(self):
         raw = b"PORT=70000\nPARALLEL=0\nCTX=abc\nTHREADS=0\nMTP=0\n"
